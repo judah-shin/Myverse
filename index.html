@@ -562,6 +562,9 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
     <button class="capture-btn" id="open-capture-btn">
       <kbd>⌘K</kbd> 빠른 캡처
     </button>
+    <button class="backup-btn" id="backup-folder-btn" title="백업 저장 폴더 선택 (한 번만 설정)">
+      📁 폴더
+    </button>
     <button class="backup-btn" id="manual-backup-btn" title="지금 바로 백업 파일 저장">
       📤 백업
     </button>
@@ -4162,34 +4165,253 @@ function checkAlarms() {
   });
 }
 
-/* ── Backup / Restore ── */
+/* ── Backup / Restore (폴더 기반 자동 백업 + 월별 정리) ── */
 const BACKUP_DATE_KEY = '_myverse_last_backup';
-function _doBackup() {
-  const data = JSON.stringify(state, null, 2);
-  const blob = new Blob([data], { type: 'application/json' });
+const CLEANUP_MONTH_KEY = '_myverse_last_cleanup_month';
+const IDB_NAME = 'myverse_backup_fs';
+const IDB_STORE = 'handles';
+const IDB_KEY = 'folder';
+
+// 폴더 핸들을 저장한 메모리 캐시 (세션 중 재사용)
+let _folderHandle = null;
+
+/* IndexedDB로 폴더 핸들 영구 저장 (localStorage는 object 저장 불가) */
+function _idbOpen() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(IDB_STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function _idbSetHandle(handle) {
+  const db = await _idbOpen();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    tx.objectStore(IDB_STORE).put(handle, IDB_KEY);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+async function _idbGetHandle() {
+  const db = await _idbOpen();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, 'readonly');
+    const req = tx.objectStore(IDB_STORE).get(IDB_KEY);
+    req.onsuccess = () => resolve(req.result || null);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function _idbClearHandle() {
+  const db = await _idbOpen();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    tx.objectStore(IDB_STORE).delete(IDB_KEY);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+/* 폴더 핸들의 쓰기 권한 확보 (저장된 핸들은 재승인 필요할 수 있음) */
+async function _ensurePermission(handle) {
+  if (!handle) return false;
+  try {
+    const opts = { mode: 'readwrite' };
+    if ((await handle.queryPermission(opts)) === 'granted') return true;
+    if ((await handle.requestPermission(opts)) === 'granted') return true;
+    return false;
+  } catch (e) {
+    console.warn('[Myverse] 권한 확인 실패:', e.message);
+    return false;
+  }
+}
+
+/* 설정된 폴더 핸들 반환 (가능하면 자동 복원). 없거나 미지원이면 null */
+async function _getBackupFolder() {
+  if (!window.showDirectoryPicker) return null;
+  if (_folderHandle) {
+    if (await _ensurePermission(_folderHandle)) return _folderHandle;
+    _folderHandle = null;
+  }
+  try {
+    const saved = await _idbGetHandle();
+    if (saved && await _ensurePermission(saved)) {
+      _folderHandle = saved;
+      return saved;
+    }
+  } catch (e) {
+    console.warn('[Myverse] 저장된 폴더 핸들 복원 실패:', e.message);
+  }
+  return null;
+}
+
+/* 사용자가 폴더 선택 */
+async function _pickBackupFolder() {
+  if (!window.showDirectoryPicker) {
+    showToast('이 브라우저는 폴더 자동 저장을 지원하지 않습니다 (Chrome/Edge 권장)');
+    return null;
+  }
+  try {
+    const handle = await window.showDirectoryPicker({
+      id: 'myverse-backup',
+      mode: 'readwrite',
+      startIn: 'documents'
+    });
+    _folderHandle = handle;
+    await _idbSetHandle(handle);
+    showToast('백업 폴더가 설정되었습니다. 이제 자동으로 저장됩니다');
+    _updateFolderBtnState(handle.name);
+    return handle;
+  } catch (e) {
+    if (e.name !== 'AbortError') console.warn('[Myverse] 폴더 선택 실패:', e.message);
+    return null;
+  }
+}
+
+function _updateFolderBtnState(folderName) {
+  const btn = document.getElementById('backup-folder-btn');
+  if (!btn) return;
+  if (folderName) {
+    btn.innerHTML = '📁 ' + folderName;
+    btn.title = '백업 폴더: ' + folderName + ' (클릭하여 변경)';
+    btn.style.background = 'rgba(60,191,160,0.22)';
+  } else {
+    btn.innerHTML = '📁 폴더';
+    btn.title = '백업 저장 폴더를 선택하세요 (한 번만 설정)';
+    btn.style.background = '';
+  }
+}
+
+/* 실제 백업 수행. 폴더 지정됐으면 그쪽에, 아니면 다운로드 폴더로 fallback */
+async function _doBackup(isAuto) {
+  const dateStr = _localToday();
+  const fileName = `myverse_backup_${dateStr}.json`;
+  const content = JSON.stringify(state, null, 2);
+
+  const folder = await _getBackupFolder();
+  if (folder) {
+    try {
+      // 같은 날짜 파일이 있으면 덮어쓰기 (하루 1개 원칙)
+      const fileHandle = await folder.getFileHandle(fileName, { create: true });
+      const writable = await fileHandle.createWritable();
+      await writable.write(content);
+      await writable.close();
+      localStorage.setItem(BACKUP_DATE_KEY, dateStr);
+      if (!isAuto) showToast('백업 완료: ' + folder.name + '/' + fileName);
+      return 'folder';
+    } catch (e) {
+      console.warn('[Myverse] 폴더 저장 실패, 다운로드로 전환:', e.message);
+      showToast('폴더 저장 실패 — 다운로드 폴더로 저장합니다');
+    }
+  }
+
+  // Fallback: 브라우저 다운로드
+  const blob = new Blob([content], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  a.href = url;
-  a.download = `myverse_backup_${_localToday()}.json`;
-  a.click();
+  a.href = url; a.download = fileName; a.click();
   URL.revokeObjectURL(url);
-  localStorage.setItem(BACKUP_DATE_KEY, _localToday());
+  localStorage.setItem(BACKUP_DATE_KEY, dateStr);
+  if (!isAuto) showToast('백업 파일이 다운로드되었습니다');
+  return 'download';
 }
-function _autoBackupIfNeeded() {
+
+/* 하루 1회 자동 백업: 오늘 날짜 백업이 없으면 생성 */
+async function _autoBackupIfNeeded() {
   const last = localStorage.getItem(BACKUP_DATE_KEY);
   if (last === _localToday()) return;
-  // 자동 백업은 처음 한 번만 알림
-  if (!last) {
-    localStorage.setItem(BACKUP_DATE_KEY, _localToday());
+  // 폴더 미설정이면 자동 다운로드는 거슬리니 토스트만
+  const folder = await _getBackupFolder();
+  if (!folder) {
+    if (last) showToast('오늘 백업이 없습니다. "📁 폴더" 버튼으로 자동 백업을 설정하세요');
     return;
   }
-  // 매일 자동 다운로드는 사용자에게 거슬릴 수 있으므로 토스트만 표시
-  // 필요시 _doBackup() 호출
+  await _doBackup(true);
 }
-document.getElementById('manual-backup-btn').addEventListener('click', () => {
-  _doBackup();
-  showToast('백업 파일이 다운로드되었습니다');
+
+/* 월별 정리: 각 과거 달에서 가장 마지막 날짜 백업 1개만 남기고 삭제 */
+async function _cleanupOldBackupsIfMonthChanged() {
+  const folder = await _getBackupFolder();
+  if (!folder) return;
+
+  const now = new Date();
+  const curMonth = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}`;
+  const lastCleanup = localStorage.getItem(CLEANUP_MONTH_KEY);
+  if (lastCleanup === curMonth) return; // 이번 달엔 이미 정리함
+
+  // 폴더 내 모든 백업 파일 수집
+  const files = [];
+  try {
+    for await (const entry of folder.values()) {
+      if (entry.kind !== 'file') continue;
+      const m = entry.name.match(/^myverse_backup_(\d{4}-\d{2}-\d{2})\.json$/);
+      if (!m) continue;
+      files.push({ name: entry.name, date: m[1], month: m[1].slice(0, 7) });
+    }
+  } catch (e) {
+    console.warn('[Myverse] 폴더 스캔 실패:', e.message);
+    return;
+  }
+
+  // 월별 그룹화. 이번 달은 전부 유지, 과거 달은 각 달 최신 1개만 유지
+  const byMonth = {};
+  files.forEach(f => {
+    if (!byMonth[f.month]) byMonth[f.month] = [];
+    byMonth[f.month].push(f);
+  });
+
+  const toDelete = [];
+  Object.keys(byMonth).forEach(month => {
+    if (month === curMonth) return; // 이번 달은 모두 유지
+    const sorted = [...byMonth[month]].sort((a, b) => b.date.localeCompare(a.date));
+    const [keep, ...rest] = sorted;
+    toDelete.push(...rest);
+  });
+
+  if (toDelete.length === 0) {
+    localStorage.setItem(CLEANUP_MONTH_KEY, curMonth);
+    return;
+  }
+
+  // 확인 창
+  const sampleList = toDelete.slice(0, 10).map(f => '  · ' + f.name).join('\n');
+  const more = toDelete.length > 10 ? `\n  … 외 ${toDelete.length - 10}개` : '';
+  const msg = `[월별 백업 정리]\n\n` +
+    `오래된 백업을 정리할 시간입니다.\n` +
+    `각 월의 마지막 백업 1개만 남기고, 아래 ${toDelete.length}개 파일을 삭제합니다.\n\n` +
+    sampleList + more + '\n\n' +
+    `(이번 달 백업은 모두 유지됩니다)\n\n삭제를 진행할까요?`;
+
+  if (!confirm(msg)) {
+    // 거부해도 이번 달엔 다시 묻지 않음
+    localStorage.setItem(CLEANUP_MONTH_KEY, curMonth);
+    showToast('정리를 건너뛰었습니다 (다음 달에 다시 안내)');
+    return;
+  }
+
+  let deleted = 0, failed = 0;
+  for (const f of toDelete) {
+    try {
+      await folder.removeEntry(f.name);
+      deleted++;
+    } catch (e) {
+      console.warn('[Myverse] 삭제 실패:', f.name, e.message);
+      failed++;
+    }
+  }
+  localStorage.setItem(CLEANUP_MONTH_KEY, curMonth);
+  showToast(`백업 정리 완료: ${deleted}개 삭제${failed ? ', ' + failed + '개 실패' : ''}`);
+}
+
+/* UI 바인딩 */
+document.getElementById('backup-folder-btn').addEventListener('click', async () => {
+  await _pickBackupFolder();
 });
+
+document.getElementById('manual-backup-btn').addEventListener('click', async () => {
+  await _doBackup(false);
+});
+
 document.getElementById('restore-input').addEventListener('change', e => {
   const file = e.target.files[0];
   if (!file) return;
@@ -4212,6 +4434,28 @@ document.getElementById('restore-input').addEventListener('change', e => {
   reader.readAsText(file);
   e.target.value = '';
 });
+
+/* 앱 시작 시 폴더 상태 복원 → UI 반영 */
+async function _initBackupFolder() {
+  if (!window.showDirectoryPicker) {
+    const btn = document.getElementById('backup-folder-btn');
+    if (btn) {
+      btn.title = '이 브라우저는 폴더 자동 저장 미지원 (Chrome/Edge 권장)';
+      btn.style.opacity = '0.5';
+    }
+    return;
+  }
+  try {
+    const saved = await _idbGetHandle();
+    if (saved) {
+      // 권한은 사용자 상호작용 없이는 재승인 불가 → 이름만 표시
+      _folderHandle = saved;
+      _updateFolderBtnState(saved.name);
+    }
+  } catch (e) {
+    console.warn('[Myverse] 폴더 상태 복원 실패:', e.message);
+  }
+}
 
 /* ── Project Seeding (반복 업무 + 일회성 이벤트 + 영어공부) ── */
 function _seedProjects() {
@@ -4377,7 +4621,6 @@ async function _initApp() {
   autoAdvanceRepeatProjects();
   _seedProjects();
   _patchEnglishTodos();
-  _autoBackupIfNeeded();
   syncFields();
   activeFilters = new Set(Object.keys(FIELDS));
   currentKanbanFields = new Set();
@@ -4389,6 +4632,10 @@ async function _initApp() {
   renderCalGrid();
   initAlarms();
   saveData();
+  // 백업 폴더 상태 복원 → 자동 백업 → 월별 정리 (사용자 상호작용 필요 없을 때만 통과)
+  await _initBackupFolder();
+  await _autoBackupIfNeeded();
+  await _cleanupOldBackupsIfMonthChanged();
 }
 
 _initApp();
