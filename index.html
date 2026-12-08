@@ -132,6 +132,16 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
 .overlay.open { display: flex; }
 .capture-modal { width: 560px; background: var(--bg2); border: 1px solid var(--border2); border-radius: var(--r3); overflow: hidden; box-shadow: 0 24px 80px rgba(0,0,0,0.6); animation: slideDown .2s cubic-bezier(.4,0,.2,1); }
 @keyframes slideDown { from { transform: translateY(-16px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+/* 업무 메모함 */
+.memo-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 12px; background: var(--bg2); border: 1px solid var(--border); border-radius: var(--r2); margin-bottom: 8px; }
+.memo-row-text { flex: 1 1 220px; min-width: 0; font-size: 13px; color: var(--text); word-break: break-word; }
+.memo-row-at { font-size: 10px; color: var(--text3); white-space: nowrap; }
+.memo-row select, .memo-row input[type=date] { background: var(--bg3); border: 1px solid var(--border2); border-radius: 6px; color: var(--text); font-size: 12px; font-family: inherit; padding: 4px 6px; outline: none; }
+.memo-make-btn { font-size: 12px; padding: 5px 11px; border-radius: 6px; border: 1px solid var(--border2); background: none; color: var(--c-yt); cursor: pointer; white-space: nowrap; }
+.memo-make-btn:hover { background: var(--bg3); }
+.memo-del-btn { font-size: 12px; padding: 5px 9px; border-radius: 6px; border: 1px solid var(--border); background: none; color: var(--text3); cursor: pointer; }
+.memo-list-item { display: flex; gap: 8px; padding: 7px 10px; font-size: 13px; color: var(--text2); border-bottom: 1px solid var(--border); }
+.memo-list-item:last-child { border-bottom: none; }
 .capture-input { width: 100%; background: transparent; border: none; outline: none; padding: 18px 20px; font-size: 16px; color: var(--text); font-family: inherit; }
 .capture-input::placeholder { color: var(--text3); }
 .capture-divider { height: 1px; background: var(--border); }
@@ -571,6 +581,9 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
     <button class="capture-btn" id="open-capture-btn">
       <kbd>⌘K</kbd> 빠른 캡처
     </button>
+    <button class="backup-btn" id="open-memo-btn" title="떠오른 업무를 분야 선택 없이 바로 받아적기">
+      📝 메모
+    </button>
     <span id="sync-badge" style="font-size:11px;color:var(--text3);white-space:nowrap;user-select:none;padding:0 2px">● 확인 중</span>
     <button class="backup-btn" id="backup-folder-btn" title="백업 저장 폴더 선택 (한 번만 설정)">
       📁 폴더
@@ -589,6 +602,8 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
 
     <!-- ① 카드 뷰 (홈) -->
     <div class="view active" id="card-view">
+      <div id="memo-section"></div>
+
       <div class="section-label">분야 현황</div>
       <div class="cards-grid" id="field-cards"></div>
 
@@ -897,6 +912,21 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
 </div>
 
 <!-- 분야 추가 모달 -->
+<div class="event-modal-overlay" id="memo-overlay">
+  <div class="event-modal" style="width:460px">
+    <h3>업무 체크하기</h3>
+    <div class="event-form">
+      <div style="font-size:14px;color:var(--text);font-weight:500">잊으신 업무는 없으신가요?</div>
+      <div style="font-size:11px;color:var(--text3);margin-top:-6px">한 줄씩 적고 Enter를 누르세요. 분야와 날짜는 나중에 홈 화면에서 정합니다.</div>
+      <input type="text" id="memo-input" placeholder="떠오른 업무를 적으세요" autocomplete="off">
+      <div id="memo-pending-list" style="max-height:220px;overflow-y:auto;border:1px solid var(--border);border-radius:var(--r2);background:var(--bg2)"></div>
+      <div class="modal-actions">
+        <button class="modal-cancel" id="memo-close-btn">닫기</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div class="event-modal-overlay" id="add-field-overlay">
   <div class="event-modal" style="width:420px">
     <h3>새 분야 추가</h3>
@@ -1159,71 +1189,18 @@ let FIELDS = { ...DEFAULT_FIELDS };
 
 const DEFAULT_DATA = {
   nodes: [
-    { id: 'me', label: '나', field: null, content: 'Myverse의 중심입니다.', tasks: [], connectedIds: ['work','yt','learn','health','money'], x: 0, y: 0, isRoot: true },
-    { id: 'work',   label: '업무',  field: 'work',   content: '현재 진행중인 업무 프로젝트들입니다.', connectedIds:['me'], x: 0,    y:-260,
-      tasks: [],
-      projects: [
-        {
-          id: 'wp1', title: '교회 행정 업무', status: 'doing',
-          todos: [
-            { id: 'wt1', text: '온세대 예배 준비', done: false,
-              plans: [
-                { id: 'wpl1', text: '타 교회 온세대 예배 정보 수집', done: false, memos: [{ id: 'wm1', text: '○○교회 온세대 예배: 전 연령 통합 찬양 15분 + 연령별 분반 30분 구성.' }] },
-                { id: 'wpl2', text: '예배 순서 초안 작성', done: false, memos: [] },
-                { id: 'wpl3', text: '필요 장비 및 인력 파악', done: true, memos: [{ id: 'wm2', text: '빔프로젝터 1대, 마이크 4개, 진행 담당자 2명 필요.' }] }
-              ]
-            },
-            { id: 'wt2', text: '주보 제작', done: true,
-              plans: [
-                { id: 'wpl4', text: '내용 취합', done: true, memos: [] },
-                { id: 'wpl5', text: '디자인 편집', done: true, memos: [] }
-              ]
-            }
-          ]
-        },
-        {
-          id: 'wp2', title: '2분기 보고서', status: 'todo',
-          todos: [
-            { id: 'wt3', text: '데이터 수집', done: true, plans: [{ id: 'wpl6', text: '각 부서 실적 취합', done: true, memos: [] }] },
-            { id: 'wt4', text: '초안 작성', done: false, plans: [{ id: 'wpl7', text: '목차 구성', done: false, memos: [] }, { id: 'wpl8', text: '본문 작성', done: false, memos: [] }] }
-          ]
-        }
-      ]
-    },
-    { id: 'yt',     label: '유튜브', field: 'yt',     content: '유튜브 채널 관련 작업입니다.', tasks: [{id:'t3',text:'스크립트 완성',done:false},{id:'t4',text:'썸네일 제작',done:false}], connectedIds:['me'], x: 247,  y:-80  },
-    { id: 'learn',  label: '학습',  field: 'learn',  content: '현재 수강 중인 강의와 학습 자료입니다.', tasks: [{id:'t5',text:'React 3강 수강',done:true},{id:'t6',text:'복습 노트 정리',done:false}], connectedIds:['me'], x: 152,  y: 212 },
-    { id: 'health', label: '건강',  field: 'health', content: '운동과 건강 관리 루틴입니다.', tasks: [{id:'t7',text:'아침 운동',done:true},{id:'t8',text:'수분 섭취',done:true},{id:'t9',text:'저녁 스트레칭',done:false}], connectedIds:['me'], x:-152,  y: 212 },
-    { id: 'money',  label: '금융',  field: 'money',  content: '저축 목표와 지출 관리입니다.', tasks: [{id:'ta',text:'월 예산 점검',done:false}], connectedIds:['me'], x:-247,  y:-80  },
-    { id: 'w-church',  label: '교회행정',   field: 'work', content: '교회 행정 업무 관련 노드입니다.', tasks: [], projects: [], connectedIds:['work'], x:-60, y:-420 },
-    { id: 'w-report',  label: '2분기보고서', field: 'work', content: '2분기 성과 보고서 작성',         tasks: [], projects: [], connectedIds:['work'], x: 60, y:-420 },
-    { id: 'yt-script', label: 'Myverse소개', field: 'yt',   content: '채널 첫 영상 스크립트', tasks: [{id:'tf',text:'아이디어 정리',done:true},{id:'tg',text:'스크립트 초안',done:false},{id:'th',text:'검토',done:false}], connectedIds:['yt'], x: 420, y:-60 },
+    { id: 'me', label: '나', field: null, content: 'Myverse의 중심입니다.', tasks: [], connectedIds: ['work','yt','learn','health','money'], x: 0, y: 0 },
+    { id: 'work',   label: '업무',  field: 'work',   content: '업무 프로젝트를 담는 분야입니다.', tasks: [], projects: [], connectedIds:['me'], x:   0, y:-260 },
+    { id: 'yt',     label: '유튜브', field: 'yt',     content: '유튜브 채널 관련 작업입니다.',     tasks: [], projects: [], connectedIds:['me'], x: 247, y: -80 },
+    { id: 'learn',  label: '학습',  field: 'learn',  content: '학습과 자료 정리입니다.',         tasks: [], projects: [], connectedIds:['me'], x: 152, y: 212 },
+    { id: 'health', label: '건강',  field: 'health', content: '운동과 건강 관리 루틴입니다.',     tasks: [], projects: [], connectedIds:['me'], x:-152, y: 212 },
+    { id: 'money',  label: '금융',  field: 'money',  content: '저축 목표와 지출 관리입니다.',     tasks: [], projects: [], connectedIds:['me'], x:-247, y: -80 },
   ],
-  kanban: {
-    yt: [
-      { id:'kc1', col:'idea',    title:'Notion 활용법 총정리',  note:'', tasks:[] },
-      { id:'kc2', col:'idea',    title:'생산성 모닝 루틴',      note:'', tasks:[] },
-      { id:'kc3', col:'script',  title:'Myverse 소개 영상',    note:'첫 영상', tasks:[{id:'kt1',text:'아이디어 정리',done:true},{id:'kt2',text:'스크립트 초안',done:false}] },
-      { id:'kc4', col:'done',    title:'1분 생산성 팁',         note:'', tasks:[{id:'kt3',text:'편집',done:true},{id:'kt4',text:'업로드',done:true}] },
-    ],
-    work: [
-      { id:'kc5', col:'todo',   title:'Q2 보고서',  note:'',   tasks:[{id:'kt5',text:'데이터 수집',done:true},{id:'kt6',text:'초안',done:false}] },
-      { id:'kc6', col:'doing',  title:'팀 미팅 준비', note:'',  tasks:[{id:'kt7',text:'아젠다 작성',done:false}] },
-    ],
-    learn: [], health: [], money: [],
-  },
-  events: [
-    { id:'ev1', title:'Q2 보고서 마감',   field:'work',   date: getTodayPlus(3),  note:'' },
-    { id:'ev2', title:'유튜브 업로드',    field:'yt',     date: getTodayPlus(7),  note:'Myverse 소개' },
-    { id:'ev3', title:'React 강의 수강',  field:'learn',  date: getTodayPlus(1),  note:'3~5강' },
-    { id:'ev4', title:'월 예산 점검',     field:'money',  date: getTodayPlus(0),  note:'' },
-  ],
+  kanban: { yt: [], work: [], learn: [], health: [], money: [] },
+  events: [],
+  memos: [],
   customFields: {}
 };
-
-function getTodayPlus(days) {
-  const d = new Date(); d.setDate(d.getDate() + days);
-  return _localDateStr(d);
-}
 
 function loadData() {
   try {
@@ -1232,6 +1209,7 @@ function loadData() {
     const parsed = JSON.parse(raw);
     if (!parsed.kanban)      parsed.kanban      = {};
     if (!parsed.events)      parsed.events      = [];
+    if (!parsed.memos)       parsed.memos       = [];
     if (!parsed.customFields) parsed.customFields = {};
     if (!parsed.nodes)       parsed.nodes       = JSON.parse(JSON.stringify(DEFAULT_DATA.nodes));
     return parsed;
@@ -1240,14 +1218,20 @@ function loadData() {
     return JSON.parse(JSON.stringify(DEFAULT_DATA));
   }
 }
+/* 사용자가 입력한 글자를 화면에 그릴 때 태그로 해석되지 않게 바꾼다.
+   "교회<->가정" 처럼 < > 가 들어간 제목이 사라지던 문제를 막는다 */
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
 function syncFields() {
-  const custom = state.customFields || {};
-  const deletedKeys = Object.keys(custom).filter(k => custom[k] === null);
-  FIELDS = { ...DEFAULT_FIELDS, ...custom };
-  deletedKeys.forEach(k => delete FIELDS[k]);
+  FIELDS = { ...DEFAULT_FIELDS, ...(state.customFields || {}) };
+  // 삭제한 분야는 customFields에 null로 남아 있으므로 걷어낸다
   Object.keys(FIELDS).forEach(k => { if (!FIELDS[k]) delete FIELDS[k]; });
 }
 function saveData() {
+  _absorbOtherWindowMemos();
   state._updatedAt = new Date().toISOString();
   try {
     localStorage.setItem('myverse_data', JSON.stringify(state));
@@ -1328,7 +1312,7 @@ function renderDday() {
     else if (diff <= 7)  { countClass = 'soon';  label = `D-${diff}`; }
     else                 { countClass = 'normal'; label = `D-${diff}`; }
     card.innerHTML = `
-      <div class="dday-label" title="${ev.title}">${ev.title}</div>
+      <div class="dday-label" title="${esc(ev.title)}">${esc(ev.title)}</div>
       <div class="dday-count ${countClass}">${label}</div>
       <div class="dday-date">${ev.date}</div>
     `;
@@ -1391,6 +1375,7 @@ function getFieldProgress(field) {
 function renderCardView() {
   const grid = document.getElementById('field-cards');
   grid.innerHTML = '';
+  renderMemoSection();
   renderDday();
   const DEFAULT_FIELD_KEYS = ['work', 'yt', 'learn', 'health', 'money'];
   Object.entries(FIELDS).forEach(([key, f]) => {
@@ -1407,7 +1392,7 @@ function renderCardView() {
       <button class="field-card-edit" title="분야 편집">✎</button>
       <button class="field-card-del" title="분야 삭제">✕</button>
       <div class="card-icon">${f.icon}</div>
-      <div class="card-title">${f.label}</div>
+      <div class="card-title">${esc(f.label)}</div>
       <div class="card-sub">노드 ${nodeCount}개 · 할 일 ${prog.total}개</div>
       <div class="prog-bar"><div class="prog-fill" style="width:${prog.pct}%;background:${prog.pct===100?'#68C268':f.color}"></div></div>
       <div class="prog-label">${prog.done}/${prog.total} 완료 (${prog.pct}%)</div>
@@ -1453,8 +1438,8 @@ function renderCardView() {
     el.innerHTML = `
       <div class="checkbox${t.done?' checked':''}" data-task="${t.id}" data-node="${t.nodeId}" style="${t.isProject?'border-radius:4px':''}"></div>
       <div class="today-dot" style="background:${f.color}"></div>
-      <div class="today-text${t.done?' done':''}">${t.text}</div>
-      <div class="today-tag">${f.label} · ${t.nodeLabel}${t.isProject?' · 프로젝트':''}</div>
+      <div class="today-text${t.done?' done':''}">${esc(t.text)}</div>
+      <div class="today-tag">${esc(f.label)} · ${esc(t.nodeLabel)}${t.isProject?' · 프로젝트':''}</div>
     `;
     el.querySelector('.checkbox').addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1463,7 +1448,16 @@ function renderCardView() {
         if (!node) return;
         const proj = (node.projects || []).find(p => p.id === t.projId);
         if (!proj) return;
-        proj.status = proj.status === 'done' ? 'todo' : 'done';
+        // 칸반 드롭과 같은 규칙을 쓴다. 안 그러면 syncAll이 할 일 기준으로 되돌린다
+        if (proj.status === 'done') {
+          proj.status = 'todo';
+          (proj.todos || []).forEach(t => { t.done = false; (t.plans || []).forEach(p => p.done = false); });
+          delete proj.manualStatus;
+        } else {
+          proj.status = 'done';
+          (proj.todos || []).forEach(t => { t.done = true; (t.plans || []).forEach(p => p.done = true); });
+          delete proj.manualStatus;
+        }
         syncAll();
       } else {
         toggleTask(t.nodeId, t.id);
@@ -1482,6 +1476,169 @@ function toggleTask(nodeId, taskId) {
   const tasks = node.tasks.map(t => t.id === taskId ? { ...t, done: !t.done } : t);
   updateNode(nodeId, { tasks });
 }
+
+/* ── 업무 메모함 ──
+   알람을 보고 급히 받아적는 곳이다. 적을 때는 분야도 날짜도 묻지 않는다.
+   받아적기와 정리하기를 섞으면 한 건을 분류하는 사이에 나머지를 잊어버린다.
+   분류는 홈 화면의 "미처리 메모"에서 한다 */
+
+/* 알람이 새 창을 띄우므로 같은 앱의 창이 두 개 열릴 수 있다. 저장은 state를 통째로
+   쓰기 때문에, 그냥 두면 한 창이 다른 창에 적은 메모를 지워 버린다. 그래서 저장 직전과
+   클라우드 반영 시에 메모만 합친다. 이 창에서 지우거나 업무로 바꾼 메모는 되살리지 않는다 */
+const _memoGone = new Set();
+
+function _mergeMemos(incoming) {
+  const mine = state.memos || [];
+  const have = new Set(mine.map(m => m.id));
+  const add = (incoming || []).filter(m => m && m.id && !have.has(m.id) && !_memoGone.has(m.id));
+  return add.length ? [...add, ...mine] : mine;
+}
+
+function _absorbOtherWindowMemos() {
+  try {
+    const raw = localStorage.getItem('myverse_data');
+    if (!raw) return;
+    state.memos = _mergeMemos(JSON.parse(raw).memos);
+  } catch(e) { /* 읽기 실패하면 합치지 않고 넘어간다 */ }
+}
+
+function captureMemo(text) {
+  state.memos = state.memos || [];
+  state.memos.unshift({ id: 'm_' + Date.now() + Math.random().toString(36).slice(2, 6),
+                        text, at: _localToday() });
+  saveData();
+}
+
+function discardMemo(id) {
+  _memoGone.add(id);
+  state.memos = (state.memos || []).filter(m => m.id !== id);
+  saveData();
+}
+
+/* 메모를 실제 업무로 바꾼다. projId가 있으면 그 프로젝트의 할 일로, 없으면 새 프로젝트로 */
+function memoToTask(memo, fieldKey, projId, date) {
+  const node = state.nodes.find(n => n.id === fieldKey);
+  if (!node) { showToast('분야를 찾을 수 없습니다'); return false; }
+  node.projects = node.projects || [];
+  if (projId) {
+    const proj = node.projects.find(p => p.id === projId);
+    if (!proj) { showToast('프로젝트를 찾을 수 없습니다'); return false; }
+    proj.todos = proj.todos || [];
+    proj.todos.push({ id: 't_' + Date.now(), text: memo.text, done: false, plans: [],
+                      startDate: date || null, dueDate: date || null });
+    delete proj.manualStatus;
+  } else {
+    node.projects.push({
+      id: 'p_' + Date.now(), title: memo.text, status: 'todo', todos: [],
+      startDate: date || null, dueDate: date || null
+    });
+  }
+  discardMemo(memo.id);
+  return true;
+}
+
+function renderMemoSection() {
+  const sec = document.getElementById('memo-section');
+  if (!sec) return;
+  const memos = state.memos || [];
+  sec.innerHTML = '';
+  if (memos.length === 0) return;
+
+  const label = document.createElement('div');
+  label.className = 'section-label';
+  label.textContent = '미처리 메모 ' + memos.length + '건';
+  sec.appendChild(label);
+
+  const hint = document.createElement('div');
+  hint.style.cssText = 'font-size:11px;color:var(--text3);margin:-6px 0 10px';
+  hint.textContent = '분야를 고르고 "업무로"를 누르면 그래프·칸반·달력에 함께 나타납니다.';
+  sec.appendChild(hint);
+
+  memos.forEach(memo => sec.appendChild(buildMemoRow(memo)));
+}
+
+function buildMemoRow(memo) {
+  const row = document.createElement('div');
+  row.className = 'memo-row';
+  const fieldOpts = Object.keys(FIELDS)
+    .map(k => `<option value="${esc(k)}">${esc(FIELDS[k].label)}</option>`).join('');
+  row.innerHTML = `
+    <div class="memo-row-text">${esc(memo.text)}</div>
+    <span class="memo-row-at">${esc(memo.at || '')}</span>
+    <select class="memo-field"><option value="">분야 선택</option>${fieldOpts}</select>
+    <select class="memo-target"><option value="">새 프로젝트로</option></select>
+    <input type="date" class="memo-date">
+    <button class="memo-make-btn">업무로</button>
+    <button class="memo-del-btn" title="이 메모 버리기">✕</button>
+  `;
+  const fieldSel  = row.querySelector('.memo-field');
+  const targetSel = row.querySelector('.memo-target');
+
+  // 분야를 고르면 그 분야의 프로젝트를 "할 일로 넣을 대상"으로 채운다
+  fieldSel.addEventListener('change', () => {
+    targetSel.innerHTML = '<option value="">새 프로젝트로</option>';
+    const node = state.nodes.find(n => n.id === fieldSel.value);
+    (node ? node.projects || [] : []).forEach(p => {
+      if (p.archived) return;
+      const o = document.createElement('option');
+      o.value = p.id; o.textContent = p.title + ' 의 할 일로';
+      targetSel.appendChild(o);
+    });
+  });
+
+  row.querySelector('.memo-make-btn').addEventListener('click', () => {
+    if (!fieldSel.value) { showToast('분야를 선택하세요'); return; }
+    if (!memoToTask(memo, fieldSel.value, targetSel.value, row.querySelector('.memo-date').value)) return;
+    syncAll();   // 홈 화면이 열려 있으므로 renderCardView → renderMemoSection 까지 다시 그린다
+    showToast('"' + memo.text + '"을 업무로 옮겼습니다');
+  });
+
+  row.querySelector('.memo-del-btn').addEventListener('click', () => {
+    if (!confirm('"' + memo.text + '" 메모를 버릴까요?')) return;
+    discardMemo(memo.id);
+    renderMemoSection();
+  });
+  return row;
+}
+
+/* 받아적기 창 */
+function openMemoCapture() {
+  document.getElementById('memo-overlay').classList.add('open');
+  document.getElementById('memo-input').value = '';
+  renderMemoPendingList();
+  setTimeout(() => document.getElementById('memo-input').focus(), 50);
+}
+
+function closeMemoCapture() {
+  document.getElementById('memo-overlay').classList.remove('open');
+  renderMemoSection();
+}
+
+function renderMemoPendingList() {
+  const wrap = document.getElementById('memo-pending-list');
+  const memos = state.memos || [];
+  if (memos.length === 0) {
+    wrap.innerHTML = '<div style="font-size:12px;color:var(--text3);padding:10px">적어 둔 메모가 없습니다.</div>';
+    return;
+  }
+  wrap.innerHTML = memos.map(m =>
+    `<div class="memo-list-item"><span style="flex:1">${esc(m.text)}</span>` +
+    `<span style="font-size:10px;color:var(--text3)">${esc(m.at || '')}</span></div>`).join('');
+}
+
+document.getElementById('open-memo-btn').addEventListener('click', openMemoCapture);
+document.getElementById('memo-close-btn').addEventListener('click', closeMemoCapture);
+document.getElementById('memo-overlay').addEventListener('click', e => {
+  if (e.target === document.getElementById('memo-overlay')) closeMemoCapture();
+});
+document.getElementById('memo-input').addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  const text = e.target.value.trim();
+  if (!text) return;
+  captureMemo(text);
+  e.target.value = '';
+  renderMemoPendingList();
+});
 
 function renderHomeArchive() {
   const section = document.getElementById('home-archive-section');
@@ -1535,8 +1692,8 @@ function renderHomeArchive() {
       <div class="ha-hd" style="display:flex;align-items:center;gap:10px;padding:10px 14px;cursor:pointer">
         <div style="width:7px;height:7px;border-radius:50%;flex-shrink:0;background:${f.color}"></div>
         <div style="flex:1;min-width:0">
-          <div style="font-size:13px;font-weight:500;color:var(--text)">${proj.title}</div>
-          <div style="font-size:10px;color:var(--text3);margin-top:2px">${f.label}${proj.archivedAt ? '  ·  보관일 ' + proj.archivedAt : ''}${dueLabel}</div>
+          <div style="font-size:13px;font-weight:500;color:var(--text)">${esc(proj.title)}</div>
+          <div style="font-size:10px;color:var(--text3);margin-top:2px">${esc(f.label)}${proj.archivedAt ? '  ·  보관일 ' + proj.archivedAt : ''}${dueLabel}</div>
         </div>
         <div style="font-size:11px;font-weight:600;color:${pct===100?'#68C268':'var(--text3)'};margin-right:6px">${pct}%</div>
         <button class="ha-restore" style="font-size:11px;padding:3px 9px;border-radius:6px;border:1px solid var(--border2);background:none;color:var(--c-yt);cursor:pointer">↩ 복원</button>
@@ -2277,7 +2434,7 @@ function buildProjectBlock(node, proj, isArchived) {
     <div class="project-header">
       <div class="project-header-main">
         <span class="project-toggle">▶</span>
-        <span class="project-name" title="${proj.title}">${proj.title}</span>
+        <span class="project-name" title="${esc(proj.title)}">${esc(proj.title)}</span>
         <span class="project-status" style="background:${statusColor}">${statusLabel}</span>
       </div>
       <div class="project-header-sub">
@@ -2350,7 +2507,7 @@ function buildProjectBlock(node, proj, isArchived) {
       <div class="todo-row">
         <span class="todo-toggle">▶</span>
         <div class="checkbox${todo.done?' checked':''}" data-todo="${todo.id}"></div>
-        <span class="todo-text${todo.done?' done':''}">${todo.text}</span>
+        <span class="todo-text${todo.done?' done':''}">${esc(todo.text)}</span>
         ${dueTxt}
         ${!isArchived ? `
           <button class="item-action-btn" data-todo-action="due" title="기간">📅</button>
@@ -2371,7 +2528,8 @@ function buildProjectBlock(node, proj, isArchived) {
     todoRow.querySelector('.checkbox').addEventListener('click', e => {
       e.stopPropagation();
       todo.done = !todo.done;
-      if (todo.done) (todo.plans || []).forEach(p => { p.done = true; (p.memos || []).forEach(m => {}); });
+      if (todo.done) (todo.plans || []).forEach(p => { p.done = true; });
+      delete proj.manualStatus;   // 할 일을 건드렸으니 다시 할 일 기준으로 상태를 계산한다
       syncAll(); openNodePanel(node.id);
     });
     if (!isArchived) {
@@ -2387,6 +2545,7 @@ function buildProjectBlock(node, proj, isArchived) {
           } else if (act === 'delete') {
             if (!confirm('"' + todo.text + '"을 삭제할까요?')) return;
             proj.todos = proj.todos.filter(t => t.id !== todo.id);
+            delete proj.manualStatus;   // 할 일 구성이 바뀌었으니 다시 할 일 기준으로 계산한다
             syncAll(); openNodePanel(node.id);
           }
         });
@@ -2405,6 +2564,7 @@ function buildProjectBlock(node, proj, isArchived) {
       if (!text || !text.trim()) return;
       proj.todos = proj.todos || [];
       proj.todos.push({ id: 't_' + Date.now(), text: text.trim(), done: false, plans: [] });
+      delete proj.manualStatus;   // 할 일 구성이 바뀌었으니 다시 할 일 기준으로 계산한다
       syncAll(); openNodePanel(node.id);
     });
     body.appendChild(addBtn);
@@ -2421,7 +2581,7 @@ function renderPlans(wrap, node, proj, todo, isArchived) {
       <div class="plan-row">
         <span class="plan-toggle">▶</span>
         <div class="checkbox${plan.done?' checked':''}" style="width:14px;height:14px"></div>
-        <span class="plan-text${plan.done?' done':''}">${plan.text}</span>
+        <span class="plan-text${plan.done?' done':''}">${esc(plan.text)}</span>
         ${!isArchived ? `
           <button class="item-action-btn" data-plan-action="rename" title="수정">✎</button>
           <button class="item-action-btn del" data-plan-action="delete" title="삭제">✕</button>
@@ -2440,6 +2600,7 @@ function renderPlans(wrap, node, proj, todo, isArchived) {
     planRow.querySelector('.checkbox').addEventListener('click', e => {
       e.stopPropagation();
       plan.done = !plan.done;
+      delete proj.manualStatus;   // 계획을 건드렸으니 다시 할 일 기준으로 상태를 계산한다
       syncAll(); openNodePanel(node.id);
     });
     if (!isArchived) {
@@ -2463,7 +2624,7 @@ function renderPlans(wrap, node, proj, todo, isArchived) {
       memoEl.className = 'memo-item';
       memoEl.innerHTML = `
         <span class="memo-icon">📝</span>
-        <span class="memo-text">${memo.text}</span>
+        <span class="memo-text">${esc(memo.text)}</span>
         ${!isArchived ? `<button class="item-action-btn del" data-memo-id="${memo.id}" style="font-size:10px">✕</button>` : ''}
       `;
       if (!isArchived) {
@@ -2619,6 +2780,9 @@ function _calcNextRepeatDate(currentDate, repeat, weekdays) {
 
 /* ── State Sync ── */
 function _updateProjStatusFromTodos(proj) {
+  // 칸반에서 직접 옮긴 상태는 할 일 기준 자동 계산으로 덮지 않는다.
+  // 할 일/계획을 체크하면 그쪽에서 manualStatus를 지워 자동 계산이 다시 켜진다
+  if (proj.manualStatus) return;
   const todos = proj.todos || [];
   if (todos.length === 0) return;
   const doneCount = todos.filter(t => t.done).length;
@@ -2665,6 +2829,7 @@ function autoAdvanceRepeatProjects() {
 function syncAll() {
   state.nodes.forEach(node => {
     (node.projects || []).forEach(proj => {
+      if (proj.archived) return;   // 보관한 프로젝트는 상태를 다시 계산할 필요가 없다
       (proj.todos || []).forEach(_updateTodoDoneFromPlans);
       _updateProjStatusFromTodos(proj);
     });
@@ -2851,12 +3016,13 @@ function openAddFieldModal() {
     _selectedColor = color;
     document.getElementById('field-preview-dot').style.background = color;
   });
-  document.getElementById('field-name-input').addEventListener('input', e => {
-    document.getElementById('field-preview-name').textContent = e.target.value.trim() || '분야 이름';
-  });
   document.getElementById('add-field-overlay').classList.add('open');
   setTimeout(() => document.getElementById('field-name-input').focus(), 100);
 }
+// 창을 열 때마다 등록하면 리스너가 쌓인다. 한 번만 등록한다
+document.getElementById('field-name-input').addEventListener('input', e => {
+  document.getElementById('field-preview-name').textContent = e.target.value.trim() || '분야 이름';
+});
 document.getElementById('add-field-cancel').addEventListener('click', () => {
   document.getElementById('add-field-overlay').classList.remove('open');
 });
@@ -3022,6 +3188,9 @@ function renderKanban() {
           t.done = true;
           (t.plans || []).forEach(p => p.done = true);
         });
+        delete proj.manualStatus;   // 할 일이 전부 완료라 자동 계산도 같은 답을 낸다
+      } else {
+        proj.manualStatus = true;   // 사용자가 직접 옮긴 자리를 지킨다
       }
       syncAll();
     });
@@ -3037,9 +3206,9 @@ function buildKanbanCard(proj, node, fieldKey) {
   card.className = 'kanban-card';
   card.draggable = true;
   card.innerHTML = `
-    <div class="kc-title">${proj.title}</div>
+    <div class="kc-title">${esc(proj.title)}</div>
     <div class="kc-tags">
-      <span class="kc-tag" style="background:${f.bg};color:${f.color}">${f.label}</span>
+      <span class="kc-tag" style="background:${f.bg};color:${f.color}">${esc(f.label)}</span>
       ${proj.dueDate ? `<span class="kc-tag" style="background:var(--bg);color:var(--text3)">📅 ${proj.dueDate}</span>` : ''}
     </div>
     ${total > 0 ? `
@@ -3135,7 +3304,7 @@ function renderCalFilters() {
     const btn = document.createElement('button');
     const isOn = activeFilters.has(key);
     btn.className = 'cal-filter' + (isOn ? ' on' : '');
-    btn.innerHTML = `<span class="cal-filter-dot" style="background:${f.color}"></span>${f.label}`;
+    btn.innerHTML = `<span class="cal-filter-dot" style="background:${f.color}"></span>${esc(f.label)}`;
     if (isOn) {
       btn.style.background = f.color;
       btn.style.color = '#fff';
@@ -3387,15 +3556,15 @@ function doSearch(query) {
   const wrap = document.getElementById('search-results-list');
   wrap.innerHTML = '';
   if (_searchResults.length === 0) {
-    wrap.innerHTML = `<div class="search-empty">${q ? `"${q}"에 대한 결과가 없습니다.` : '검색어를 입력하세요.'}<br><span style="font-size:11px">＋ 버튼으로 새 프로젝트를 추가할 수도 있습니다.</span></div>`;
+    wrap.innerHTML = `<div class="search-empty">${q ? `"${esc(q)}"에 대한 결과가 없습니다.` : '검색어를 입력하세요.'}<br><span style="font-size:11px">＋ 버튼으로 새 프로젝트를 추가할 수도 있습니다.</span></div>`;
     return;
   }
   _searchResults.forEach((r, i) => {
     const item = document.createElement('div');
     item.className = 'search-result-item';
     item.dataset.idx = i;
-    const title = r.type === 'todo' ? r.todo.text : r.proj.title;
-    const meta = r.type === 'todo' ? `${r.field.label} › ${r.proj.title}` : `${r.field.label} › ${r.node.label}`;
+    const title = esc(r.type === 'todo' ? r.todo.text : r.proj.title);
+    const meta = r.type === 'todo' ? `${esc(r.field.label)} › ${esc(r.proj.title)}` : `${esc(r.field.label)} › ${esc(r.node.label)}`;
     item.innerHTML = `
       <div class="search-result-dot" style="background:${r.field.color}"></div>
       <div class="search-result-info">
@@ -3449,6 +3618,7 @@ document.addEventListener('keydown', e => {
   }
   if (e.key === 'Escape') {
     if (document.getElementById('capture-overlay').classList.contains('open')) closeCapture();
+    if (document.getElementById('memo-overlay').classList.contains('open')) closeMemoCapture();
     if (document.getElementById('node-panel').classList.contains('open')) closeNodePanel();
   }
 });
@@ -3610,8 +3780,8 @@ function ytRenderDetail() {
     item.innerHTML = `
       <div class="yt-vi-seq">${String(i + 1).padStart(2, '0')}</div>
       <div>
-        <div class="yt-vi-title">${v.title}</div>
-        <div class="yt-vi-meta">${v.week ? '📅 ' + v.week : ''} ${v.note ? '· ' + (v.note.length > 30 ? v.note.slice(0, 30) + '…' : v.note) : ''}</div>
+        <div class="yt-vi-title">${esc(v.title)}</div>
+        <div class="yt-vi-meta">${v.week ? '📅 ' + esc(v.week) : ''} ${v.note ? '· ' + esc(v.note.length > 30 ? v.note.slice(0, 30) + '…' : v.note) : ''}</div>
       </div>
       <span class="yt-status-pill ${YT_STATUS_CLASS[v.status]}">${YT_STATUS_LABEL[v.status]}</span>
       <div class="yt-vi-actions">
@@ -3644,8 +3814,8 @@ function ytRenderTimeline(data) {
     item.innerHTML = `
       <div class="yt-tl-dot" style="background:${p ? p.color : '#7B9FE0'}"></div>
       <div style="flex:1;min-width:0">
-        <div class="yt-tl-week">${v.week}</div>
-        <div class="yt-tl-vtitle">${v.title}</div>
+        <div class="yt-tl-week">${esc(v.week)}</div>
+        <div class="yt-tl-vtitle">${esc(v.title)}</div>
         <span class="yt-tl-badge ${YT_STATUS_CLASS[v.status]}">${YT_STATUS_LABEL[v.status]}</span>
       </div>
     `;
@@ -3693,8 +3863,8 @@ function ytRenderAllVideos() {
     item.innerHTML = `
       <div class="yt-vi-seq">${String(i + 1).padStart(2, '0')}</div>
       <div>
-        <div class="yt-vi-title">${v.title}</div>
-        <div class="yt-vi-meta">${p ? `<span style="color:${p.color}">●</span> ${p.name}` : ''} ${v.week ? '· 📅 ' + v.week : ''}</div>
+        <div class="yt-vi-title">${esc(v.title)}</div>
+        <div class="yt-vi-meta">${p ? `<span style="color:${p.color}">●</span> ${p.name}` : ''} ${v.week ? '· 📅 ' + esc(v.week) : ''}</div>
       </div>
       <span class="yt-status-pill ${YT_STATUS_CLASS[v.status]}">${YT_STATUS_LABEL[v.status]}</span>
       <div class="yt-vi-actions">
@@ -3732,11 +3902,11 @@ function ytRenderIdeas() {
     card.className = 'yt-idea-card';
     card.innerHTML = `
       <div class="yt-idea-hd">
-        <div class="yt-idea-title">${idea.title}</div>
+        <div class="yt-idea-title">${esc(idea.title)}</div>
         <button class="yt-tiny-btn del">✕</button>
       </div>
       ${p ? `<div style="font-size:10px;color:${p.color}">● ${p.name}</div>` : ''}
-      ${idea.note ? `<div class="yt-idea-note">${idea.note}</div>` : ''}
+      ${idea.note ? `<div class="yt-idea-note">${esc(idea.note)}</div>` : ''}
       <div class="yt-idea-date">${idea.date || ''}</div>
     `;
     card.querySelector('.yt-tiny-btn').addEventListener('click', () => ytDeleteIdea(idea.id));
@@ -4053,7 +4223,7 @@ function renderSchedBoard() {
       row.className = 'sched-check' + (done ? ' done' : '');
       row.innerHTML = `
         <div class="sched-check-box"></div>
-        <div class="sched-check-text">${itemText}</div>
+        <div class="sched-check-text">${esc(itemText)}</div>
         <div class="sched-check-actions">
           <button class="sched-check-action-btn edit">✎</button>
           <button class="sched-check-action-btn del">✕</button>
@@ -4109,7 +4279,7 @@ function renderSchedBoard() {
         const icon = att.url.includes('drive.google') ? '📁' : att.url.includes('docs.google') ? '📄' : att.url.includes('youtube') ? '🎬' : '🔗';
         item.innerHTML = `
           <span class="sched-attach-icon">${icon}</span>
-          <a class="sched-attach-name" href="${att.url}" target="_blank">${att.name}</a>
+          <a class="sched-attach-name" href="${esc(att.url)}" target="_blank">${esc(att.name)}</a>
           <button class="sched-attach-del">✕</button>
         `;
         item.querySelector('.sched-attach-del').addEventListener('click', e => {
@@ -4789,11 +4959,14 @@ async function _syncFromCloud(localAt) {
     if (!cloud || !cloud.nodes) return;
     const cloudAt = cloud._updatedAt || '';
     if (!cloudAt || cloudAt <= localAt) return;   // 로컬이 최신이거나 같으면 그대로 둔다
+    const myMemos = state.memos || [];
     state = cloud;
+    state.memos = _mergeMemos(myMemos);   // 받아적기 창에 방금 적은 메모를 지키려고
     syncFields();
     activeFilters = new Set(Object.keys(FIELDS));
     _arrangeFieldNodes();
     _renderAll();
+    if (document.getElementById('memo-overlay').classList.contains('open')) renderMemoPendingList();
     showToast('다른 기기의 최신 내용을 불러왔습니다');
   } finally {
     // 성공이든 실패든 이제부터는 클라우드에 올린다
@@ -4822,6 +4995,9 @@ async function _initApp() {
   initAlarms();
   saveData();
   _updateSyncBadge();
+
+  // 작업 스케줄러가 ?memo=1 로 띄우면 받아적기 창을 바로 연다
+  if (new URLSearchParams(location.search).has('memo')) openMemoCapture();
 
   // 2) 백업 폴더 상태 복원 → 자동 백업 → 월별 정리
   await _initBackupFolder();
