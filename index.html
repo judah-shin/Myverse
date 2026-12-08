@@ -4778,8 +4778,14 @@ function _renderAll() {
 /* 클라우드가 로컬보다 최신일 때만 가져온다.
    shortcut: 기기 두 대에서 같은 시간에 고치면 나중에 저장한 쪽이 이긴다. 혼자 쓰는 앱이라 이걸로 충분하다 */
 async function _syncFromCloud(localAt) {
+  const cloud = await _sbLoad();
+  // 읽기가 실패했으면 이번 세션에는 클라우드에 쓰지 않는다.
+  // 멀쩡한 클라우드 내용을 이 기기 상태(처음 켠 기기면 예시 데이터)로 덮으면 안 된다
+  if (_cloudOk !== true) {
+    console.warn('[Myverse] 클라우드를 읽지 못했습니다. 이번 세션은 로컬에만 저장합니다');
+    return;
+  }
   try {
-    const cloud = await _sbLoad();
     if (!cloud || !cloud.nodes) return;
     const cloudAt = cloud._updatedAt || '';
     if (!cloudAt || cloudAt <= localAt) return;   // 로컬이 최신이거나 같으면 그대로 둔다
