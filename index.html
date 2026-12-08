@@ -1065,15 +1065,19 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
 
 <div class="toast" id="toast"></div>
 
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+
 <script>
 /* 사용자 인증 및 데이터 동기화를 담당하는 Myverse 메인 스크립트 */
 
-/* ── Supabase 설정 ── */
-const SUPABASE_URL = 'https://wwsfdzgptesgxqkjtvbh.supabase.co';
-const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Ind3c2ZkemdwdGVzZ3hxa2p0dmJoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg4ODE4MTYsImV4cCI6MjA5NDQ1NzgxNn0.tYx9Qitrc-KBPGYkwje-gX7IdK-_7nIExE6rZNVotUM';
-const SUPABASE_USER_ID = 'pastor';
-const _sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+/* ── 클라우드 저장 ──
+   DB에 직접 붙지 않고 /api/data 서버 함수를 거친다. DB 키는 Vercel 환경변수에만 있고
+   이 파일에는 들어오지 않는다. (Worship Set List·출석부와 같은 방식) */
+const CLOUD_API = '/api/data';
+
+async function _apiErr(r) {
+  try { const j = await r.json(); if (j && j.error) return j.error; } catch(e) {}
+  return 'HTTP ' + r.status;
+}
 
 /* 클라우드 저장 상태. null=아직 모름, true=정상, false=실패 */
 let _cloudOk = null;
@@ -1114,12 +1118,12 @@ function _updateSyncBadge() {
 
 async function _sbSave(data) {
   try {
-    const { error } = await _sb.from('myverse_data').upsert({
-      user_id: SUPABASE_USER_ID,
-      data: data,
-      updated_at: new Date().toISOString()
-    }, { onConflict: 'user_id' });
-    if (error) { _setCloudState(false, error.message); return false; }
+    const r = await fetch(CLOUD_API, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    });
+    if (!r.ok) { _setCloudState(false, await _apiErr(r)); return false; }
     _setCloudState(true);
     return true;
   } catch(e) {
@@ -1130,18 +1134,14 @@ async function _sbSave(data) {
 
 async function _sbLoad() {
   try {
-    const { data, error } = await _sb
-      .from('myverse_data')
-      .select('data')
-      .eq('user_id', SUPABASE_USER_ID)
-      .maybeSingle();
-    if (error) {
-      _setCloudState(false, error.message);
+    const r = await fetch(CLOUD_API, { cache: 'no-store' });
+    if (!r.ok) {
+      _setCloudState(false, await _apiErr(r));
       return null;
     }
+    const j = await r.json();
     _setCloudState(true);
-    if (!data) return null;
-    return data.data;
+    return j.data || null;
   } catch(e) {
     _setCloudState(false, e.message);
     return null;
