@@ -571,6 +571,7 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
     <button class="capture-btn" id="open-capture-btn">
       <kbd>⌘K</kbd> 빠른 캡처
     </button>
+    <span id="sync-badge" style="font-size:11px;color:var(--text3);white-space:nowrap;user-select:none;padding:0 2px">● 확인 중</span>
     <button class="backup-btn" id="backup-folder-btn" title="백업 저장 폴더 선택 (한 번만 설정)">
       📁 폴더
     </button>
@@ -1074,15 +1075,56 @@ const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZ
 const SUPABASE_USER_ID = 'pastor';
 const _sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
+/* 클라우드 저장 상태. null=아직 모름, true=정상, false=실패 */
+let _cloudOk = null;
+let _cloudSaveTimer = null;
+/* 앱을 켠 뒤 클라우드를 한 번 확인하기 전까지는 클라우드에 쓰지 않는다 */
+let _cloudSyncDone = false;
+
+/* 상태가 바뀔 때만 알린다. 매번 띄우면 시끄럽다 */
+function _setCloudState(ok, msg) {
+  if (msg) console.warn('[Myverse] 클라우드 저장 실패:', msg);
+  if (_cloudOk === ok) return;
+  const wasKnown = _cloudOk !== null;
+  _cloudOk = ok;
+  _updateSyncBadge();
+  if (ok && wasKnown) showToast('클라우드 저장이 복구되었습니다');
+  if (!ok) showToast('⚠️ 클라우드에 저장되지 않습니다 — 이 기기에만 보관됩니다');
+}
+
+function _updateSyncBadge() {
+  const el = document.getElementById('sync-badge');
+  if (!el) return;
+  const last = localStorage.getItem(BACKUP_DATE_KEY);
+  const backupTxt = last ? '마지막 백업 ' + last : '백업 기록 없음';
+  if (_cloudOk === true) {
+    el.textContent = '● 동기화됨';
+    el.style.color = 'var(--c-yt)';
+    el.title = '클라우드 저장 정상 · ' + backupTxt;
+  } else if (_cloudOk === false) {
+    el.textContent = '● 로컬 전용';
+    el.style.color = '#E0A050';
+    el.title = '클라우드에 저장되지 않습니다 · ' + backupTxt;
+  } else {
+    el.textContent = '● 확인 중';
+    el.style.color = 'var(--text3)';
+    el.title = backupTxt;
+  }
+}
+
 async function _sbSave(data) {
   try {
-    await _sb.from('myverse_data').upsert({
+    const { error } = await _sb.from('myverse_data').upsert({
       user_id: SUPABASE_USER_ID,
       data: data,
       updated_at: new Date().toISOString()
     }, { onConflict: 'user_id' });
+    if (error) { _setCloudState(false, error.message); return false; }
+    _setCloudState(true);
+    return true;
   } catch(e) {
-    console.warn('[Myverse] Supabase 저장 실패:', e.message);
+    _setCloudState(false, e.message);
+    return false;
   }
 }
 
@@ -1094,13 +1136,14 @@ async function _sbLoad() {
       .eq('user_id', SUPABASE_USER_ID)
       .maybeSingle();
     if (error) {
-      console.warn('[Myverse] Supabase 불러오기 실패:', error.message);
+      _setCloudState(false, error.message);
       return null;
     }
+    _setCloudState(true);
     if (!data) return null;
     return data.data;
   } catch(e) {
-    console.warn('[Myverse] Supabase 불러오기 실패:', e.message);
+    _setCloudState(false, e.message);
     return null;
   }
 }
@@ -1205,9 +1248,23 @@ function syncFields() {
   Object.keys(FIELDS).forEach(k => { if (!FIELDS[k]) delete FIELDS[k]; });
 }
 function saveData() {
-  localStorage.setItem('myverse_data', JSON.stringify(state));
-  _sbSave(state);
+  state._updatedAt = new Date().toISOString();
+  try {
+    localStorage.setItem('myverse_data', JSON.stringify(state));
+  } catch(e) {
+    console.error('[Myverse] 로컬 저장 실패:', e);
+    showToast('⚠️ 저장 공간이 부족합니다. 백업 후 오래된 데이터를 정리하세요');
+  }
+  // 클라우드를 확인하기 전에는 올리지 않는다. 오래된 로컬이 최신 클라우드를 덮어쓰면 안 된다
+  if (!_cloudSyncDone) return;
+  // 클라우드 저장은 1.5초 묶어서 한 번만 보낸다 (체크 한 번에 전체 전송하지 않도록)
+  if (_cloudSaveTimer) clearTimeout(_cloudSaveTimer);
+  _cloudSaveTimer = setTimeout(() => { _cloudSaveTimer = null; _sbSave(state); }, 1500);
 }
+// 창을 닫기 전에 밀린 클라우드 저장을 한 번 밀어낸다
+window.addEventListener('beforeunload', () => {
+  if (_cloudSaveTimer) { clearTimeout(_cloudSaveTimer); _cloudSaveTimer = null; _sbSave(state); }
+});
 function getNode(id) { return state.nodes.find(n => n.id === id); }
 function updateNode(id, patch) {
   const idx = state.nodes.findIndex(n => n.id === id);
@@ -4176,6 +4233,7 @@ function checkAlarms() {
 
 /* ── Backup / Restore (폴더 기반 자동 백업 + 월별 정리) ── */
 const BACKUP_DATE_KEY = '_myverse_last_backup';
+const BACKUP_WARN_KEY = '_myverse_backup_warned';
 const CLEANUP_MONTH_KEY = '_myverse_last_cleanup_month';
 const IDB_NAME = 'myverse_backup_fs';
 const IDB_STORE = 'handles';
@@ -4327,15 +4385,23 @@ async function _doBackup(isAuto) {
 
 /* 하루 1회 자동 백업: 오늘 날짜 백업이 없으면 생성 */
 async function _autoBackupIfNeeded() {
+  const today = _localToday();
   const last = localStorage.getItem(BACKUP_DATE_KEY);
-  if (last === _localToday()) return;
-  // 폴더 미설정이면 자동 다운로드는 거슬리니 토스트만
+  if (last === today) return;
+
   const folder = await _getBackupFolder();
-  if (!folder) {
-    if (last) showToast('오늘 백업이 없습니다. "📁 폴더" 버튼으로 자동 백업을 설정하세요');
-    return;
+  if (folder) { await _doBackup(true); _updateSyncBadge(); return; }
+
+  // 폴더가 없거나 크롬이 권한을 거둬들였다. 조용히 넘기면 몇 주째 백업이 멈춘 줄도 모른다
+  if (localStorage.getItem(BACKUP_WARN_KEY) === today) return;  // 하루 한 번만 알린다
+  localStorage.setItem(BACKUP_WARN_KEY, today);
+  const days = last ? _dateDiff(last, today) : null;
+  if (days === null) {
+    showToast('⚠️ 백업이 설정되지 않았습니다. 상단 "📁 폴더" 버튼을 눌러주세요');
+  } else if (days >= 3) {
+    showToast('⚠️ ' + days + '일째 백업되지 않았습니다. 상단 "📁 폴더" 버튼을 눌러주세요');
   }
-  await _doBackup(true);
+  _updateSyncBadge();
 }
 
 /* 월별 정리: 각 과거 달에서 가장 마지막 날짜 백업 1개만 남기고 삭제 */
@@ -4419,6 +4485,7 @@ document.getElementById('backup-folder-btn').addEventListener('click', async () 
 
 document.getElementById('manual-backup-btn').addEventListener('click', async () => {
   await _doBackup(false);
+  _updateSyncBadge();
 });
 
 document.getElementById('restore-input').addEventListener('change', e => {
@@ -4616,16 +4683,42 @@ function _patchEnglishTodos() {
 }
 
 /* ── App Init ── */
-async function _initApp() {
+/* 모든 화면을 다시 그린다 */
+function _renderAll() {
+  renderCardView();
+  renderKanban();
+  renderCalFilters();
+  renderCalHeader();
+  renderCalGrid();
+  if (document.getElementById('yt-view').classList.contains('active')) ytInit();
+}
+
+/* 클라우드가 로컬보다 최신일 때만 가져온다.
+   shortcut: 기기 두 대에서 같은 시간에 고치면 나중에 저장한 쪽이 이긴다. 혼자 쓰는 앱이라 이걸로 충분하다 */
+async function _syncFromCloud(localAt) {
   try {
-    const cloudData = await _sbLoad();
-    if (cloudData && cloudData.nodes) {
-      state = cloudData;
-      localStorage.setItem('myverse_data', JSON.stringify(state));
-    }
-  } catch(e) {
-    console.warn('[Myverse] 초기 동기화 실패, 로컬 데이터 사용:', e.message);
+    const cloud = await _sbLoad();
+    if (!cloud || !cloud.nodes) return;
+    const cloudAt = cloud._updatedAt || '';
+    if (!cloudAt || cloudAt <= localAt) return;   // 로컬이 최신이거나 같으면 그대로 둔다
+    state = cloud;
+    syncFields();
+    activeFilters = new Set(Object.keys(FIELDS));
+    _arrangeFieldNodes();
+    _renderAll();
+    showToast('다른 기기의 최신 내용을 불러왔습니다');
+  } finally {
+    // 성공이든 실패든 이제부터는 클라우드에 올린다
+    _cloudSyncDone = true;
+    saveData();
   }
+}
+
+async function _initApp() {
+  // 클라우드와 비교할 기준 시각. 아래 작업들이 갱신하기 전에 기록해 둔다
+  const localAt = state._updatedAt || '';
+
+  // 1) 로컬 데이터로 먼저 그린다. 네트워크를 기다리지 않는다
   syncFields();
   autoAdvanceRepeatProjects();
   _seedProjects();
@@ -4634,17 +4727,18 @@ async function _initApp() {
   activeFilters = new Set(Object.keys(FIELDS));
   currentKanbanFields = new Set();
   _arrangeFieldNodes();
-  renderCardView();
-  renderKanban();
-  renderCalFilters();
-  renderCalHeader();
-  renderCalGrid();
+  _renderAll();
   initAlarms();
   saveData();
-  // 백업 폴더 상태 복원 → 자동 백업 → 월별 정리 (사용자 상호작용 필요 없을 때만 통과)
+  _updateSyncBadge();
+
+  // 2) 백업 폴더 상태 복원 → 자동 백업 → 월별 정리
   await _initBackupFolder();
   await _autoBackupIfNeeded();
   await _cleanupOldBackupsIfMonthChanged();
+
+  // 3) 클라우드는 마지막에, 화면을 막지 않고 확인한다
+  _syncFromCloud(localAt);
 }
 
 _initApp();
