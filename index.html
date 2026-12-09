@@ -142,6 +142,18 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
 .memo-del-btn { font-size: 12px; padding: 5px 9px; border-radius: 6px; border: 1px solid var(--border); background: none; color: var(--text3); cursor: pointer; }
 .memo-list-item { display: flex; gap: 8px; padding: 7px 10px; font-size: 13px; color: var(--text2); border-bottom: 1px solid var(--border); }
 .memo-list-item:last-child { border-bottom: none; }
+/* 반복 업무 실행 확인 */
+.rep-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 9px 12px; background: var(--bg2); border: 1px solid var(--border); border-radius: var(--r2); margin-bottom: 6px; }
+.rep-title { flex: 1 1 150px; min-width: 0; font-size: 13px; color: var(--text); }
+.rep-cycle { font-size: 11px; color: var(--text3); white-space: nowrap; }
+.rep-today { font-size: 11px; padding: 2px 8px; border-radius: 10px; white-space: nowrap; }
+.rep-today.done { background: rgba(80,180,120,.15); color: var(--c-yt); }
+.rep-today.todo { background: rgba(224,160,80,.15); color: #E0A050; }
+.rep-today.off  { color: var(--text3); }
+.rep-score { font-size: 11px; color: var(--text2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rep-dots { display: flex; gap: 3px; white-space: nowrap; }
+.rep-dot { width: 9px; height: 9px; border-radius: 50%; border: 1px solid var(--border2); }
+.rep-dot.on { background: var(--c-yt); border-color: var(--c-yt); }
 .capture-input { width: 100%; background: transparent; border: none; outline: none; padding: 18px 20px; font-size: 16px; color: var(--text); font-family: inherit; }
 .capture-input::placeholder { color: var(--text3); }
 .capture-divider { height: 1px; background: var(--border); }
@@ -612,6 +624,8 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
 
       <div class="section-label" style="margin-top:24px">오늘 할 일</div>
       <div class="today-list" id="today-list"></div>
+
+      <div id="repeat-status-section" style="margin-top:28px"></div>
 
       <div id="home-archive-section" style="margin-top:28px"></div>
     </div>
@@ -1376,6 +1390,7 @@ function renderCardView() {
   const grid = document.getElementById('field-cards');
   grid.innerHTML = '';
   renderMemoSection();
+  renderRepeatStatus();
   renderDday();
   const DEFAULT_FIELD_KEYS = ['work', 'yt', 'learn', 'health', 'money'];
   Object.entries(FIELDS).forEach(([key, f]) => {
@@ -1639,6 +1654,138 @@ document.getElementById('memo-input').addEventListener('keydown', e => {
   e.target.value = '';
   renderMemoPendingList();
 });
+
+/* ── 반복 업무 실행 확인 ──
+   완료하는 순간 그 주기의 날짜를 doneDates에 남긴다. 주기가 넘어갈 때 쓰면
+   놓친 주기가 한꺼번에 건너뛰어져 그 사이 기록이 사라진다 */
+
+const WEEKDAY_KO = ['일','월','화','수','목','금','토'];
+const REPEAT_KO = { daily:'매일', weekly:'매주', biweekly:'격주', monthly:'매월' };
+
+/* 날짜 문자열을 일 단위 정수로. 한국은 서머타임이 없어 자정 기준 계산이 안전하다 */
+function _dayNum(dateStr) {
+  return Math.round(new Date(dateStr + 'T00:00:00').getTime() / 86400000);
+}
+
+/* 이 날짜가 반복 주기에 해당하는 날인지. startDate가 실제 주기의 한 날이라 기준으로 쓴다 */
+function _isOccurrence(proj, dateStr) {
+  const r = proj.repeat;
+  if (!r || r === 'none' || !proj.startDate) return false;
+  if (r === 'daily') return true;
+  const d = new Date(dateStr + 'T00:00:00');
+  const diff = _dayNum(dateStr) - _dayNum(proj.startDate);
+  if (r === 'weekly' || r === 'biweekly') {
+    const wd = proj.repeatWeekdays || [];
+    if (wd.length === 0) return diff % (r === 'biweekly' ? 14 : 7) === 0;
+    if (!wd.includes(d.getDay())) return false;
+    if (r === 'weekly') return true;
+    // 격주: 기준일과 같은 격주 구간의 주인지 (주 시작일끼리 비교)
+    const anchor = new Date(proj.startDate + 'T00:00:00');
+    const weeks = ((_dayNum(dateStr) - d.getDay()) - (_dayNum(proj.startDate) - anchor.getDay())) / 7;
+    return Math.abs(weeks % 2) === 0;
+  }
+  if (r === 'monthly') return d.getDate() === new Date(proj.startDate + 'T00:00:00').getDate();
+  return false;
+}
+
+/* 지금 완료 표시가 가리키는 주기의 날짜. 앱을 켜 둔 채 날이 바뀌면 startDate가
+   어제에 머무르므로, 오늘이 주기 날이면 오늘로 본다 */
+function _currentOccurrence(proj) {
+  const today = _localToday();
+  if (proj.startDate && proj.startDate < today && _isOccurrence(proj, today)) return today;
+  return proj.startDate;
+}
+
+/* 완료 상태가 바뀔 때마다 그 주기의 날짜를 넣거나 뺀다 */
+function _recordRepeatDone(proj) {
+  if (!proj.repeat || proj.repeat === 'none' || !proj.startDate) return;
+  const day = _currentOccurrence(proj);
+  const dates = proj.doneDates || [];
+  const has = dates.includes(day);
+  if (proj.status === 'done' && !has) {
+    proj.doneDates = [day, ...dates].slice(0, 60);
+  } else if (proj.status !== 'done' && has) {
+    proj.doneDates = dates.filter(d => d !== day);
+  }
+}
+
+/* 오늘까지의 최근 주기 날짜와 실행 여부 */
+function _repeatHistory(proj, count) {
+  const done = new Set(proj.doneDates || []);
+  const out = [];
+  let d = _localToday();
+  for (let i = 0; i < 400 && out.length < count; i++) {
+    if (_isOccurrence(proj, d)) out.push({ date: d, done: done.has(d) });
+    d = _dateAdd(d, -1);
+  }
+  return out.reverse();
+}
+
+function _repeatCycleLabel(proj) {
+  const base = REPEAT_KO[proj.repeat] || proj.repeat;
+  const wd = proj.repeatWeekdays || [];
+  if ((proj.repeat === 'weekly' || proj.repeat === 'biweekly') && wd.length)
+    return base + ' ' + [...wd].sort((a,b) => a-b).map(w => WEEKDAY_KO[w]).join('·');
+  if (proj.repeat === 'monthly') return base + ' ' + new Date(proj.startDate + 'T00:00:00').getDate() + '일';
+  return base;
+}
+
+function renderRepeatStatus() {
+  const sec = document.getElementById('repeat-status-section');
+  if (!sec) return;
+  sec.innerHTML = '';
+
+  const reps = [];
+  state.nodes.forEach(node => {
+    (node.projects || []).forEach(proj => {
+      if (proj.archived) return;
+      if (!proj.repeat || proj.repeat === 'none') return;
+      reps.push(proj);
+    });
+  });
+  if (reps.length === 0) return;
+
+  const today = _localToday();
+  const dueToday = reps.filter(p => _isOccurrence(p, today));
+  const doneToday = dueToday.filter(p => (p.doneDates || []).includes(_currentOccurrence(p)));
+
+  const label = document.createElement('div');
+  label.className = 'section-label';
+  label.textContent = '반복 업무 실행 확인';
+  if (dueToday.length) {
+    const tally = document.createElement('span');
+    tally.style.cssText = 'font-size:11px;color:var(--text3);font-weight:400;margin-left:8px';
+    tally.textContent = '오늘 ' + doneToday.length + '/' + dueToday.length + ' 완료';
+    label.appendChild(tally);
+  }
+  sec.appendChild(label);
+
+  const hint = document.createElement('div');
+  hint.style.cssText = 'font-size:11px;color:var(--text3);margin:-6px 0 10px';
+  hint.textContent = '할 일을 체크하거나 완료로 옮기면 그날 실행한 것으로 기록됩니다.';
+  sec.appendChild(hint);
+
+  reps.forEach(proj => {
+    const hist = _repeatHistory(proj, 8);
+    const hits = hist.filter(h => h.done).length;
+    const isToday = _isOccurrence(proj, today);
+    const doneNow = isToday && (proj.doneDates || []).includes(_currentOccurrence(proj));
+
+    const row = document.createElement('div');
+    row.className = 'rep-row';
+    row.innerHTML =
+      `<div class="rep-title">${esc(proj.title)}</div>` +
+      `<span class="rep-cycle">${esc(_repeatCycleLabel(proj))}</span>` +
+      (isToday
+        ? `<span class="rep-today ${doneNow ? 'done' : 'todo'}">${doneNow ? '오늘 완료' : '오늘 해야 함'}</span>`
+        : `<span class="rep-today off">다음 ${esc(proj.startDate || '')}</span>`) +
+      (hist.length ? `<span class="rep-score">최근 ${hist.length}회 중 ${hits}회</span>` +
+        `<span class="rep-dots" title="${hist.map(h => (h.done ? '✓ ' : '· ') + h.date).join('&#10;')}">` +
+        hist.map(h => `<span class="rep-dot${h.done ? ' on' : ''}"></span>`).join('') + `</span>`
+        : '');
+    sec.appendChild(row);
+  });
+}
 
 function renderHomeArchive() {
   const section = document.getElementById('home-archive-section');
@@ -2425,10 +2572,6 @@ function buildProjectBlock(node, proj, isArchived) {
   const repeatLabel = proj.repeat && proj.repeat !== 'none' ? '🔁 ' + ({daily:'매일',weekly:'매주',biweekly:'격주',monthly:'매월'}[proj.repeat] || '') : '';
   const alarmLabel = proj.alarmEnabled ? '🔔 ' + (proj.alarmTime || '09:00') : '';
   const ddayLabel = proj.ddayEnabled ? '📌 D-Day' : '';
-  // 반복 업무의 지난 주기 완료 기록 (최근 12회)
-  const log = proj.doneLog || [];
-  const logLabel = log.length ? '✓ ' + log.filter(l => l.done).length + '/' + log.length : '';
-  const logTitle = log.map(l => (l.done ? '✓ ' : '· ') + l.date).join('\n');
 
   block.innerHTML = `
     <div class="project-header">
@@ -2442,7 +2585,6 @@ function buildProjectBlock(node, proj, isArchived) {
         ${repeatLabel ? `<span style="font-size:10px;color:var(--text3)">${repeatLabel}</span>` : ''}
         ${alarmLabel ? `<span style="font-size:10px;color:var(--text3)">${alarmLabel}</span>` : ''}
         ${ddayLabel ? `<span style="font-size:10px;color:var(--c-yt)">${ddayLabel}</span>` : ''}
-        ${logLabel ? `<span style="font-size:10px;color:var(--text3)" title="지난 주기 기록&#10;${logTitle}">${logLabel}</span>` : ''}
         ${isArchived ? `
           <span style="font-size:10px;color:var(--text3)">📦 ${proj.archivedAt || ''}</span>
           <button class="item-action-btn" data-action="restore" title="되돌리기">↩</button>
@@ -2796,7 +2938,7 @@ function _updateTodoDoneFromPlans(todo) {
   todo.done = plans.every(p => p.done);
 }
 /* 반복 업무 하나를 지난 주기에서 오늘 이후 주기로 넘긴다.
-   넘기기 전 주기의 완료 여부를 doneLog에 남겨 기록이 사라지지 않게 한다 */
+   실행 기록은 완료하는 순간 doneDates에 날짜로 남으므로 여기서는 건드리지 않는다 */
 function autoAdvanceOne(proj) {
   const today = _localToday();
   if (!proj.repeat || proj.repeat === 'none' || !proj.startDate) return;
@@ -2804,10 +2946,7 @@ function autoAdvanceOne(proj) {
   while (proj.startDate < today && guard++ < 400) {
     const next = _calcNextRepeatDate(proj.startDate, proj.repeat, proj.repeatWeekdays);
     if (!next || next <= proj.startDate) break;
-    // 지난 주기를 끝냈는지 기록한다 (최근 12회만 보관)
     const todos = proj.todos || [];
-    const wasDone = todos.length > 0 ? todos.every(t => t.done) : proj.status === 'done';
-    proj.doneLog = [{ date: proj.startDate, done: wasDone }, ...(proj.doneLog || [])].slice(0, 12);
     proj.startDate = next;
     if (proj.dueDate) proj.dueDate = next;
     // 다음 주기에는 todos를 미완료로 리셋
@@ -2832,6 +2971,7 @@ function syncAll() {
       if (proj.archived) return;   // 보관한 프로젝트는 상태를 다시 계산할 필요가 없다
       (proj.todos || []).forEach(_updateTodoDoneFromPlans);
       _updateProjStatusFromTodos(proj);
+      _recordRepeatDone(proj);
     });
   });
   saveData();
@@ -4981,6 +5121,14 @@ async function _initApp() {
 
   // 예전 버전이 state 최상위에 하나씩 쌓던 _alarm_* 키를 정리한다
   Object.keys(state).filter(k => k.startsWith('_alarm_')).forEach(k => delete state[k]);
+
+  // 예전 버전의 doneLog(주기 넘길 때 기록)를 doneDates(완료한 날짜)로 한 번 옮긴다
+  state.nodes.forEach(node => (node.projects || []).forEach(proj => {
+    if (!proj.doneLog) return;
+    const add = proj.doneLog.filter(l => l && l.done && l.date).map(l => l.date);
+    proj.doneDates = [...new Set([...add, ...(proj.doneDates || [])])].sort().reverse().slice(0, 60);
+    delete proj.doneLog;
+  }));
 
   // 1) 로컬 데이터로 먼저 그린다. 네트워크를 기다리지 않는다
   syncFields();
