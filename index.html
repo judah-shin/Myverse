@@ -1364,6 +1364,7 @@ function getTodayTasks() {
       }
       (proj.todos || []).forEach(todo => {
         if (todo.done) return;
+        if (!_isTodoDue(proj, todo)) return;
         if (!isToday(todo.startDate, todo.dueDate)) return;
         items.push({ id: todo.id, text: todo.text, done: todo.done, nodeId: node.id, field: node.field, nodeLabel: node.label + ' › ' + proj.title });
       });
@@ -1754,6 +1755,24 @@ function _currentOccurrence(proj) {
   return proj.startDate;
 }
 
+/* 이 할 일이 이번 차례에 할 것인지. 반복 설정이 없으면 프로젝트와 함께 매번 한다.
+   한 프로젝트 안에서 주기가 섞일 때 쓴다 (수요 구역모임: Set List는 매주, 인도는 격주) */
+function _isTodoDue(proj, todo) {
+  if (!todo.repeat || todo.repeat === 'none') return true;
+  const occ = (proj.repeat && proj.repeat !== 'none') ? _currentOccurrence(proj) : _localToday();
+  return occ ? _isOccurrence(todo, occ) : true;
+}
+
+/* 이 할 일의 다음 차례 날짜 (없으면 null) */
+function _nextTodoDate(todo, from) {
+  let d = _dateAdd(from || _localToday(), 1);
+  for (let i = 0; i < 400; i++) {
+    if (_isOccurrence(todo, d)) return d;
+    d = _dateAdd(d, 1);
+  }
+  return null;
+}
+
 /* 완료 상태가 바뀔 때마다 그 주기의 날짜를 넣거나 뺀다 */
 function _recordRepeatDone(proj) {
   if (!proj.repeat || proj.repeat === 'none' || !proj.startDate) return;
@@ -1784,7 +1803,8 @@ function _repeatCycleLabel(proj) {
   const wd = proj.repeatWeekdays || [];
   if ((proj.repeat === 'weekly' || proj.repeat === 'biweekly') && wd.length)
     return base + ' ' + [...wd].sort((a,b) => a-b).map(w => WEEKDAY_KO[w]).join('·');
-  if (proj.repeat === 'monthly') return base + ' ' + new Date(proj.startDate + 'T00:00:00').getDate() + '일';
+  if (proj.repeat === 'monthly' && proj.startDate)
+    return base + ' ' + new Date(proj.startDate + 'T00:00:00').getDate() + '일';
   return base;
 }
 
@@ -2703,11 +2723,21 @@ function buildProjectBlock(node, proj, isArchived) {
     const todoEl = document.createElement('div');
     todoEl.className = 'todo-item';
     const dueTxt = todo.dueDate ? `<span style="font-size:10px;color:var(--text3);margin-left:4px">📅 ${todo.dueDate}</span>` : '';
+    // 반복 주기가 다른 할 일: 이번 차례가 아니면 흐리게 두고 다음 날짜를 알려준다
+    const todoDue = _isTodoDue(proj, todo);
+    const repTxt = (todo.repeat && todo.repeat !== 'none')
+      ? `<span style="font-size:10px;color:${todoDue ? 'var(--c-yt)' : 'var(--text3)'};margin-left:4px">🔁 ${esc(_repeatCycleLabel(todo))}</span>`
+      : '';
+    const nextAt = todoDue ? null : _nextTodoDate(todo, _currentOccurrence(proj));
+    const offTxt = todoDue ? ''
+      : `<span style="font-size:10px;color:var(--text3);margin-left:4px">이번 차례 아님${nextAt ? ' · 다음 ' + nextAt : ''}</span>`;
+    if (!todoDue) todoEl.style.opacity = '.45';
     todoEl.innerHTML = `
       <div class="todo-row">
         <span class="todo-toggle">▶</span>
         <div class="checkbox${todo.done?' checked':''}" data-todo="${todo.id}"></div>
         <span class="todo-text${todo.done?' done':''}">${esc(todo.text)}</span>
+        ${repTxt}${offTxt}
         ${dueTxt}
         ${!isArchived ? `
           <button class="item-action-btn" data-todo-action="due" title="기간">📅</button>
@@ -2738,7 +2768,7 @@ function buildProjectBlock(node, proj, isArchived) {
           e.stopPropagation();
           const act = btn.dataset.todoAction;
           if (act === 'due') {
-            openDueDatePicker(todo, () => { syncAll(); openNodePanel(node.id); }, { hideRepeat: true, hideAlarm: true, hideDday: true });
+            openDueDatePicker(todo, () => { syncAll(); openNodePanel(node.id); }, { hideAlarm: true, hideDday: true });
           } else if (act === 'rename') {
             const newText = prompt('할 일:', todo.text);
             if (newText && newText.trim()) { todo.text = newText.trim(); syncAll(); openNodePanel(node.id); }
@@ -2983,7 +3013,9 @@ function _updateProjStatusFromTodos(proj) {
   // 칸반에서 직접 옮긴 상태는 할 일 기준 자동 계산으로 덮지 않는다.
   // 할 일/계획을 체크하면 그쪽에서 manualStatus를 지워 자동 계산이 다시 켜진다
   if (proj.manualStatus) return;
-  const todos = proj.todos || [];
+  // 이번 차례가 아닌 할 일은 세지 않는다. 안 그러면 격주 할 일 때문에
+  // 쉬는 주에는 프로젝트가 영영 완료되지 않는다
+  const todos = (proj.todos || []).filter(t => _isTodoDue(proj, t));
   if (todos.length === 0) return;
   const doneCount = todos.filter(t => t.done).length;
   if (doneCount === 0) proj.status = 'todo';
@@ -3138,6 +3170,11 @@ document.getElementById('due-date-save').addEventListener('click', () => {
   if (!_dueOptions.hideRepeat) {
     _dueTarget.repeat = _dueTarget._tempRepeat || _dueTarget.repeat || 'none';
     delete _dueTarget._tempRepeat;
+    // 반복은 기준일이 있어야 주기를 셀 수 있다. 비어 있으면 오늘부터로 본다
+    if (_dueTarget.repeat !== 'none' && !_dueTarget.startDate) {
+      _dueTarget.startDate = _localToday();
+      document.getElementById('due-start-input').value = _dueTarget.startDate;
+    }
   }
   if (!_dueOptions.hideAlarm) {
     _dueTarget.alarmEnabled = document.getElementById('alarm-enabled').checked;
