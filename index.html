@@ -142,6 +142,11 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
 .memo-del-btn { font-size: 12px; padding: 5px 9px; border-radius: 6px; border: 1px solid var(--border); background: none; color: var(--text3); cursor: pointer; }
 .memo-list-item { display: flex; gap: 8px; padding: 7px 10px; font-size: 13px; color: var(--text2); border-bottom: 1px solid var(--border); }
 .memo-list-item:last-child { border-bottom: none; }
+/* 노드 내용 제자리 편집 */
+.panel-content.editable { cursor: text; border-radius: 6px; padding: 4px 6px; margin: -4px -6px; transition: background .12s; }
+.panel-content.editable:hover { background: var(--bg3); }
+.panel-content-edit { width: 100%; min-height: 72px; resize: vertical; background: var(--bg3); border: 1px solid var(--c-yt); border-radius: 6px; color: var(--text); font-family: inherit; font-size: 13px; line-height: 1.6; padding: 6px; outline: none; }
+.panel-content-hint { font-size: 10px; color: var(--text3); margin-top: 4px; }
 /* 반복 업무 실행 확인 */
 .rep-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 9px 12px; background: var(--bg2); border: 1px solid var(--border); border-radius: var(--r2); margin-bottom: 6px; }
 .rep-title { flex: 1 1 150px; min-width: 0; font-size: 13px; color: var(--text); }
@@ -653,8 +658,8 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
             <div class="prog-nums"><span id="panel-prog-text">0 / 0 완료</span><span id="panel-prog-pct">0%</span></div>
           </div>
           <div class="panel-section">
-            <div class="panel-label">내용</div>
-            <div class="panel-content" id="panel-content">—</div>
+            <div class="panel-label">내용 <span style="font-weight:400;color:var(--text3);font-size:10px">눌러서 수정</span></div>
+            <div class="panel-content editable" id="panel-content" title="눌러서 수정">—</div>
           </div>
           <div class="panel-section">
             <div class="panel-label" style="display:flex;align-items:center;justify-content:space-between">
@@ -1655,6 +1660,59 @@ document.getElementById('memo-input').addEventListener('keydown', e => {
   renderMemoPendingList();
 });
 
+/* ── 노드 내용 제자리 편집 ──
+   분야 편집 창(✎)은 이름·아이콘·색만 다룬다. 설명은 두어 줄이 될 수 있어
+   좁은 prompt 창 대신 그 자리에서 고치게 한다 */
+
+function _renderPanelContent(node) {
+  const el = document.getElementById('panel-content');
+  if (!el) return;
+  el.className = 'panel-content editable';
+  el.textContent = node.content || '—';
+  el.onclick = () => _editPanelContent(node);
+}
+
+function _editPanelContent(node) {
+  const el = document.getElementById('panel-content');
+  if (!el || el.querySelector('textarea')) return;   // 이미 편집 중
+  el.className = 'panel-content';
+  el.onclick = null;
+  el.textContent = '';
+
+  const ta = document.createElement('textarea');
+  ta.className = 'panel-content-edit';
+  ta.value = node.content || '';
+  ta.placeholder = '이 분야가 무엇을 담는지 적어 두세요';
+  const hint = document.createElement('div');
+  hint.className = 'panel-content-hint';
+  hint.textContent = '다른 곳을 누르면 저장됩니다 · Esc로 취소';
+  el.appendChild(ta);
+  el.appendChild(hint);
+
+  let closed = false;
+  const finish = (save) => {
+    if (closed) return;
+    closed = true;
+    if (save) {
+      const v = ta.value.trim();
+      if (v !== (node.content || '')) {
+        if (v) node.content = v; else delete node.content;
+        saveData();
+        showToast('내용을 저장했습니다');
+      }
+    }
+    _renderPanelContent(node);
+  };
+  ta.addEventListener('blur', () => finish(true));
+  ta.addEventListener('keydown', e => {
+    // 전파를 막지 않으면 전역 Esc 처리가 상세 패널까지 닫아 버린다
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ta.blur(); }
+  });
+  ta.focus();
+  ta.select();
+}
+
 /* ── 반복 업무 실행 확인 ──
    완료하는 순간 그 주기의 날짜를 doneDates에 남긴다. 주기가 넘어갈 때 쓰면
    놓친 주기가 한꺼번에 건너뛰어져 그 사이 기록이 사라진다 */
@@ -2498,7 +2556,7 @@ function openNodePanel(nodeId) {
   const f = node.field ? FIELDS[node.field] : null;
   document.getElementById('panel-dot').style.background = f ? f.color : '#7B9FE0';
   document.getElementById('panel-title').textContent = node.label;
-  document.getElementById('panel-content').textContent = node.content || '—';
+  _renderPanelContent(node);
   renderPanelProgress(node);
   renderPanelProjects(node);
   renderConnected(node);
