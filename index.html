@@ -618,9 +618,6 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
     <div class="view active" id="card-view">
       <div id="memo-section"></div>
 
-      <div class="section-label">분야 현황</div>
-      <div class="cards-grid" id="field-cards"></div>
-
       <div class="section-label dday-section">D-day</div>
       <div class="dday-grid" id="dday-grid"></div>
 
@@ -630,6 +627,10 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
       <div class="today-list" id="today-list"></div>
 
       <div id="home-archive-section" style="margin-top:28px"></div>
+
+      <!-- 분야 현황은 거의 누르지 않으셔서 맨 아래로 내렸습니다 (2026-12-28) -->
+      <div class="section-label" style="margin-top:28px">분야 현황</div>
+      <div class="cards-grid" id="field-cards"></div>
     </div>
 
     <!-- ② 그래프 뷰 -->
