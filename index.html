@@ -148,18 +148,14 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
 .panel-content.editable:hover { background: var(--bg3); }
 .panel-content-edit { width: 100%; min-height: 72px; resize: vertical; background: var(--bg3); border: 1px solid var(--c-yt); border-radius: 6px; color: var(--text); font-family: inherit; font-size: 13px; line-height: 1.6; padding: 6px; outline: none; }
 .panel-content-hint { font-size: 10px; color: var(--text3); margin-top: 4px; }
-/* 반복 업무 실행 확인 */
-.rep-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 9px 12px; background: var(--bg2); border: 1px solid var(--border); border-radius: var(--r2); margin-bottom: 6px; }
-.rep-title { flex: 1 1 150px; min-width: 0; font-size: 13px; color: var(--text); }
-.rep-cycle { font-size: 11px; color: var(--text3); white-space: nowrap; }
-.rep-today { font-size: 11px; padding: 2px 8px; border-radius: 10px; white-space: nowrap; }
-.rep-today.done { background: rgba(80,180,120,.15); color: var(--c-yt); }
-.rep-today.todo { background: rgba(224,160,80,.15); color: #E0A050; }
-.rep-today.off  { color: var(--text3); }
-.rep-score { font-size: 11px; color: var(--text2); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.rep-dots { display: flex; gap: 3px; white-space: nowrap; }
-.rep-dot { width: 9px; height: 9px; border-radius: 50%; border: 1px solid var(--border2); }
-.rep-dot.on { background: var(--c-yt); border-color: var(--c-yt); }
+/* 오늘의 반복 업무 */
+.rep-from { font-size: 10px; color: var(--text3); }
+.rep-done-btn { font-size: 10px; padding: 2px 8px; border-radius: 10px; cursor: pointer;
+  background: rgba(60,191,160,.15); color: var(--c-yt); border: 1px solid rgba(60,191,160,.3); font-family: inherit; }
+.rep-done-btn:hover { background: rgba(60,191,160,.28); }
+.rep-undo-btn { font-size: 10px; padding: 2px 8px; border-radius: 10px; cursor: pointer;
+  background: var(--bg2); color: var(--text2); border: 1px solid var(--border2); font-family: inherit; }
+.rep-empty { font-size: 12px; color: var(--text3); padding: 10px 12px; background: var(--bg2); border: 1px solid var(--border); border-radius: var(--r2); }
 .capture-input { width: 100%; background: transparent; border: none; outline: none; padding: 18px 20px; font-size: 16px; color: var(--text); font-family: inherit; }
 .capture-input::placeholder { color: var(--text3); }
 .capture-divider { height: 1px; background: var(--border); }
@@ -628,10 +624,10 @@ html, body { height: 100%; background: var(--bg); color: var(--text); font-famil
       <div class="section-label dday-section">D-day</div>
       <div class="dday-grid" id="dday-grid"></div>
 
-      <div class="section-label" style="margin-top:24px">오늘 할 일</div>
-      <div class="today-list" id="today-list"></div>
+      <div id="repeat-status-section" style="margin-top:24px"></div>
 
-      <div id="repeat-status-section" style="margin-top:28px"></div>
+      <div class="section-label" style="margin-top:28px">오늘 할 일</div>
+      <div class="today-list" id="today-list"></div>
 
       <div id="home-archive-section" style="margin-top:28px"></div>
     </div>
@@ -1355,7 +1351,10 @@ function getTodayTasks() {
     if (!node.field) return;
     (node.projects || []).forEach(proj => {
       if (proj.archived) return;
-      if (isToday(proj.startDate, proj.dueDate)) {
+      // 오늘 차례인 반복 업무는 '오늘의 반복 업무' 칸이 통째로 맡는다.
+      // 차례가 아닌 날이면 그 칸에 안 뜨므로, 날짜가 박힌 할 일은 여기서 살려야 한다
+      if (_isRepeatDueOn(proj, todayStr)) return;
+      if (!_isRepeating(proj) && isToday(proj.startDate, proj.dueDate)) {
         items.push({
           id: 'proj_' + proj.id, text: '📁 ' + proj.title,
           done: proj.status === 'done',
@@ -1727,6 +1726,11 @@ function _dayNum(dateStr) {
   return Math.round(new Date(dateStr + 'T00:00:00').getTime() / 86400000);
 }
 
+/* 반복 설정이 켜져 있는지 */
+function _isRepeating(proj) {
+  return !!(proj && proj.repeat && proj.repeat !== 'none');
+}
+
 /* 이 날짜가 반복 주기에 해당하는 날인지. startDate가 실제 주기의 한 날이라 기준으로 쓴다 */
 function _isOccurrence(proj, dateStr) {
   const r = proj.repeat;
@@ -1809,61 +1813,206 @@ function _repeatCycleLabel(proj) {
   return base;
 }
 
+/* 오늘 치를 끝냈는지. 끝냈으면 홈에서 감추고, 날이 바뀌어 다음 주기가 오면 다시 나타난다 */
+function _repeatDoneToday(proj) {
+  const occ = _currentOccurrence(proj);
+  return !!occ && (proj.doneDates || []).includes(occ);
+}
+
+/* 그 날이 이 반복 업무의 차례인지. 시작일이 아직 안 왔으면 차례가 아니다.
+   _isOccurrence 는 요일만 보므로(매일은 늘 참) 여기서 막지 않으면 앞날 날짜가 실행 기록에 찍힌다.
+   _isOccurrence 자체에 넣으면 startDate 가 현재 주기로 계속 앞당겨지는 탓에
+   지난 실행 기록(_repeatHistory)이 통째로 사라진다 */
+function _isRepeatDueOn(proj, dateStr) {
+  if (!_isRepeating(proj) || !proj.startDate) return false;
+  if (proj.startDate > dateStr) return false;
+  return _isOccurrence(proj, dateStr);
+}
+
+/* 오늘 몫을 끝낸 것으로 표시한다. 이번 차례인 할 일이 있으면 함께 체크한다
+   (홈 화면 프로젝트 체크박스와 같은 규칙) */
+function markRepeatDoneToday(proj) {
+  (proj.todos || []).forEach(t => {
+    if (!_isTodoDue(proj, t)) return;
+    t.done = true;
+    (t.plans || []).forEach(p => { p.done = true; });
+  });
+  delete proj.manualStatus;
+  proj.status = 'done';
+  _recordRepeatDone(proj);   // 체크할 할 일이 없으면 syncAll 이 상태를 안 건드리므로 여기서 남긴다
+}
+
+/* 잘못 누른 '오늘 완료'를 되돌린다. 패드에서는 칸반 드래그가 안 되므로
+   이 버튼이 없으면 되돌릴 길이 아예 없다 */
+function unmarkRepeatDoneToday(proj) {
+  (proj.todos || []).forEach(t => {
+    if (!_isTodoDue(proj, t)) return;
+    t.done = false;
+    // 계획을 그대로 두면 syncAll 의 _updateTodoDoneFromPlans 가 할 일을 다시 완료로
+    // 돌려놓아 되돌리기가 아무 일도 하지 않는다 (autoAdvanceOne 도 같이 지운다)
+    (t.plans || []).forEach(p => { p.done = false; });
+  });
+  delete proj.manualStatus;
+  proj.status = 'todo';
+  const day = _currentOccurrence(proj);
+  if (day) proj.doneDates = (proj.doneDates || []).filter(d => d !== day);
+}
+
+/* 프로젝트 블록의 버튼 줄 맨 앞에 끼운다. 📅 ✎ ↗ 📦 ✕ 뒤에 붙이면
+   삭제 바로 옆이라 패드에서 잘못 누르기 쉽다 */
+function _prependHeaderBtn(block, cls, text, onClick) {
+  const sub = block.querySelector('.project-header-sub');
+  if (!sub) return null;
+  const btn = document.createElement('button');
+  btn.className = cls;
+  btn.type = 'button';
+  btn.textContent = text;
+  btn.addEventListener('click', e => { e.stopPropagation(); onClick(); });
+  const firstAction = sub.querySelector('.item-action-btn');
+  sub.insertBefore(btn, firstAction || null);
+  return btn;
+}
+
+/* 오늘 차례인 반복 업무를 모은다 (보관한 것은 뺀다) */
+function _repeatsDueToday() {
+  const today = _localToday();
+  const out = [];
+  state.nodes.forEach(node => {
+    (node.projects || []).forEach(proj => {
+      if (proj.archived || !_isRepeatDueOn(proj, today)) return;
+      out.push({ node, proj });
+    });
+  });
+  return out;
+}
+
+/* 오늘 해야 할 일이 남았으면 펼친 채로 그린다. expandedProjects 는 뷰를 옮길 때마다
+   비워지는 그래프 전용 상태라 홈에서는 쓸 수 없다 */
+let _repeatDrawerOpen = false;
+const _repeatCollapsed = new Set();
+
+function _openBlock(block) {
+  const body = block.querySelector('.project-body');
+  const tog = block.querySelector('.project-toggle');
+  if (body) body.classList.add('open');
+  if (tog) tog.classList.add('open');
+}
+
 function renderRepeatStatus() {
   const sec = document.getElementById('repeat-status-section');
   if (!sec) return;
   sec.innerHTML = '';
 
-  const reps = [];
+  const all = [];
   state.nodes.forEach(node => {
     (node.projects || []).forEach(proj => {
-      if (proj.archived) return;
-      if (!proj.repeat || proj.repeat === 'none') return;
-      reps.push(proj);
+      if (!proj.archived && _isRepeating(proj)) all.push({ node, proj });
     });
   });
-  if (reps.length === 0) return;
+  if (all.length === 0) return;
 
   const today = _localToday();
-  const dueToday = reps.filter(p => _isOccurrence(p, today));
-  const doneToday = dueToday.filter(p => (p.doneDates || []).includes(_currentOccurrence(p)));
+  const due = _repeatsDueToday();
+  const todo = due.filter(x => !_repeatDoneToday(x.proj));
+  const doneCount = due.length - todo.length;
+  // syncAll() 이 홈 화면을 이미 다시 그린다. 여기서 또 그리면 같은 DOM을 두 번 만든다
+  const refresh = () => {};
 
   const label = document.createElement('div');
   label.className = 'section-label';
-  label.textContent = '반복 업무 실행 확인';
-  if (dueToday.length) {
-    const tally = document.createElement('span');
-    tally.style.cssText = 'font-size:11px;color:var(--text3);font-weight:400;margin-left:8px';
-    tally.textContent = '오늘 ' + doneToday.length + '/' + dueToday.length + ' 완료';
-    label.appendChild(tally);
-  }
+  label.textContent = '오늘의 반복 업무';
+  const tally = document.createElement('span');
+  tally.style.cssText = 'font-size:11px;color:var(--text3);font-weight:400;margin-left:8px';
+  tally.textContent = due.length ? doneCount + '/' + due.length + ' 완료' : '오늘은 없습니다';
+  label.appendChild(tally);
   sec.appendChild(label);
 
-  const hint = document.createElement('div');
-  hint.style.cssText = 'font-size:11px;color:var(--text3);margin:-6px 0 10px';
-  hint.textContent = '할 일을 체크하거나 완료로 옮기면 그날 실행한 것으로 기록됩니다.';
-  sec.appendChild(hint);
+  if (todo.length === 0) {
+    const msg = document.createElement('div');
+    msg.className = 'rep-empty';
+    msg.textContent = due.length
+      ? '오늘 몫을 다 하셨습니다. 다음 주기에 다시 나타납니다. 되돌리려면 아래 "다른 반복 업무"를 펼치세요.'
+      : '오늘 차례인 반복 업무가 없습니다.';
+    sec.appendChild(msg);
+  } else {
+    todo.forEach(({ node, proj }) => {
+      const block = buildProjectBlock(node, proj, false, refresh);
+      const openTodos = (proj.todos || []).filter(t => !t.done && _isTodoDue(proj, t));
+      if (openTodos.length && !_repeatCollapsed.has(proj.id)) _openBlock(block);
+      // 접은 것은 접힌 채로 둔다. 안 그러면 체크할 때마다 다시 펼쳐진다
+      const head = block.querySelector('.project-header-main');
+      if (head) head.addEventListener('click', e => {
+        if (e.target.tagName === 'BUTTON') return;
+        if (block.querySelector('.project-body').classList.contains('open')) _repeatCollapsed.delete(proj.id);
+        else _repeatCollapsed.add(proj.id);
+      });
+      // 체크할 할 일이 없는 업무(할 일이 아예 없거나 이번 주가 쉬는 주)는
+      // 이 버튼이 없으면 홈에서 영영 지울 방법이 없다
+      _prependHeaderBtn(block, 'rep-done-btn', '오늘 완료', () => {
+        markRepeatDoneToday(proj); syncAll();
+      });
+      const sub = block.querySelector('.project-header-sub');
+      if (sub) {
+        const tag = document.createElement('span');
+        tag.className = 'rep-from';
+        tag.textContent = node.label;
+        sub.appendChild(tag);
+      }
+      sec.appendChild(block);
+    });
+  }
 
-  reps.forEach(proj => {
-    const hist = _repeatHistory(proj, 8);
-    const hits = hist.filter(h => h.done).length;
-    const isToday = _isOccurrence(proj, today);
-    const doneNow = isToday && (proj.doneDates || []).includes(_currentOccurrence(proj));
+  // 위에 뜬 것 말고 나머지 반복 업무도 고칠 수 있어야 한다. 평소에는 접어 둔다
+  const shown = new Set(todo.map(x => x.proj.id));
+  const rest = all.filter(x => !shown.has(x.proj.id));
+  if (rest.length === 0) return;
 
-    const row = document.createElement('div');
-    row.className = 'rep-row';
-    row.innerHTML =
-      `<div class="rep-title">${esc(proj.title)}</div>` +
-      `<span class="rep-cycle">${esc(_repeatCycleLabel(proj))}</span>` +
-      (isToday
-        ? `<span class="rep-today ${doneNow ? 'done' : 'todo'}">${doneNow ? '오늘 완료' : '오늘 해야 함'}</span>`
-        : `<span class="rep-today off">다음 ${esc(proj.startDate || '')}</span>`) +
-      (hist.length ? `<span class="rep-score">최근 ${hist.length}회 중 ${hits}회</span>` +
-        `<span class="rep-dots" title="${hist.map(h => (h.done ? '✓ ' : '· ') + h.date).join('&#10;')}">` +
-        hist.map(h => `<span class="rep-dot${h.done ? ' on' : ''}"></span>`).join('') + `</span>`
-        : '');
-    sec.appendChild(row);
+  const drawer = document.createElement('div');
+  drawer.className = 'archive-section';
+  drawer.innerHTML =
+    '<div class="archive-section-header">' +
+      '<span class="archive-toggle">▶</span>' +
+      '<span class="archive-section-title">다른 반복 업무</span>' +
+      '<span class="archive-section-count">' + rest.length + '</span>' +
+    '</div><div class="archive-list"></div>';
+  const head = drawer.querySelector('.archive-section-header');
+  const list = drawer.querySelector('.archive-list');
+  const tog = drawer.querySelector('.archive-toggle');
+
+  // 서랍 안에서 뭘 고치면 홈이 통째로 다시 그려진다. 열어둔 상태를 기억하지 않으면
+  // 이름 한 번 고칠 때마다 서랍이 닫혀 다시 열어야 한다
+  function fillDrawer() {
+    list.innerHTML = '';
+    rest.forEach(({ node, proj }) => {
+      const block = buildProjectBlock(node, proj, false, refresh);
+      if (_isRepeatDueOn(proj, today) && _repeatDoneToday(proj)) {
+        _prependHeaderBtn(block, 'rep-undo-btn', '오늘 완료 취소', () => {
+          unmarkRepeatDoneToday(proj); syncAll();
+        });
+      }
+      const hist = _repeatHistory(proj, 8);
+      const info = document.createElement('span');
+      info.className = 'rep-from';
+      info.textContent = node.label + ' · ' + _repeatCycleLabel(proj) +
+        (_isRepeatDueOn(proj, today) ? (_repeatDoneToday(proj) ? ' · 오늘 완료' : ' · 오늘 해야 함') : '') +
+        (hist.length ? ' · 최근 ' + hist.length + '회 중 ' + hist.filter(h => h.done).length + '회' : '');
+      const sub = block.querySelector('.project-header-sub');
+      if (sub) sub.appendChild(info);
+      list.appendChild(block);
+    });
+  }
+  head.addEventListener('click', () => {
+    _repeatDrawerOpen = !_repeatDrawerOpen;
+    list.classList.toggle('open', _repeatDrawerOpen);
+    tog.classList.toggle('open', _repeatDrawerOpen);
+    if (_repeatDrawerOpen && !list.childElementCount) fillDrawer();
   });
+  if (_repeatDrawerOpen) {
+    list.classList.add('open');
+    tog.classList.add('open');
+    fillDrawer();
+  }
+  sec.appendChild(drawer);
 }
 
 function renderHomeArchive() {
@@ -2594,7 +2743,9 @@ function closeNodePanel() {
 document.getElementById('panel-close').addEventListener('click', closeNodePanel);
 
 function renderPanelProgress(node) {
-  const activeProjs = (node.projects || []).filter(p => !p.archived);
+  // 반복 업무는 이 패널에 안 보이므로 진행률에서도 뺀다. 안 그러면
+  // 세 개만 보이는데 "0 / 14 완료"가 뜬다
+  const activeProjs = (node.projects || []).filter(p => !p.archived && !_isRepeating(p));
   const total = activeProjs.length;
   const done = activeProjs.filter(p => p.status === 'done').length;
   const pct = total === 0 ? 0 : Math.round(done / total * 100);
@@ -2609,15 +2760,25 @@ function renderPanelProjects(node) {
   const wrap = document.getElementById('panel-projects');
   wrap.innerHTML = '';
   const projects = node.projects || [];
-  const activeProjects = projects.filter(p => !p.archived);
+  // 반복 업무는 홈 화면의 '오늘의 반복 업무' 칸이 맡는다. 여기 두면 일반 업무를 아래로 밀어낸다
+  const activeProjects = projects.filter(p => !p.archived && !_isRepeating(p));
   const archivedProjects = projects.filter(p => p.archived);
 
-  if (activeProjects.length === 0 && archivedProjects.length === 0) {
+  const repeatCount = projects.filter(p => !p.archived && _isRepeating(p)).length;
+
+  if (activeProjects.length === 0 && archivedProjects.length === 0 && repeatCount === 0) {
     wrap.innerHTML = '<div style="font-size:12px;color:var(--text3);padding:8px 0">＋ 프로젝트를 추가해보세요</div>';
     return;
   }
 
   activeProjects.forEach(proj => wrap.appendChild(buildProjectBlock(node, proj, false)));
+
+  if (repeatCount > 0) {
+    const note = document.createElement('div');
+    note.style.cssText = 'font-size:11px;color:var(--text3);padding:8px 0 2px';
+    note.textContent = '🔁 반복 업무 ' + repeatCount + '건은 홈 화면에 있습니다';
+    wrap.appendChild(note);
+  }
 
   if (archivedProjects.length > 0) {
     const archSection = document.createElement('div');
@@ -2656,7 +2817,8 @@ function moveProjectToField(node, proj, targetKey) {
 }
 
 /* 버튼 자리에 분야 고르는 칸을 띄운다. 창을 따로 열 만큼 큰 일이 아니다 */
-function _openMoveProject(node, proj, block) {
+function _openMoveProject(node, proj, block, onChange) {
+  const refresh = onChange || (() => openNodePanel(node.id));
   const row = block.querySelector('.project-header-sub');
   if (!row || row.querySelector('.move-field-select')) return;
 
@@ -2675,20 +2837,22 @@ function _openMoveProject(node, proj, block) {
     const label = FIELDS[sel.value].label;
     if (!moveProjectToField(node, proj, sel.value)) return;
     syncAll();
-    openNodePanel(node.id);
+    refresh();
     showToast('"' + proj.title + '"을 ' + label + '(으)로 옮겼습니다');
   });
   row.appendChild(sel);
   sel.focus();
 }
 
-function buildProjectBlock(node, proj, isArchived) {
+function buildProjectBlock(node, proj, isArchived, onChange) {
+  // 고친 뒤 다시 그릴 곳. 홈 화면에서 쓸 때는 홈을 다시 그려야 한다
+  const refresh = onChange || (() => openNodePanel(node.id));
   const block = document.createElement('div');
   block.className = 'project-block' + (isArchived ? ' archived-block' : '');
   const statusLabel = proj.status === 'done' ? '완료' : proj.status === 'doing' ? '진행중' : '대기';
   const statusColor = proj.status === 'done' ? 'rgba(60,191,160,.18);color:var(--c-yt)' : proj.status === 'doing' ? 'rgba(123,159,224,.18);color:var(--c-work)' : 'rgba(170,170,200,.15);color:var(--text2)';
   const dueLabel = proj.dueDate ? `📅 ${proj.startDate ? proj.startDate + ' ~ ' : ''}${proj.dueDate}` : '';
-  const repeatLabel = proj.repeat && proj.repeat !== 'none' ? '🔁 ' + ({daily:'매일',weekly:'매주',biweekly:'격주',monthly:'매월'}[proj.repeat] || '') : '';
+  const repeatLabel = _isRepeating(proj) ? '🔁 ' + _repeatCycleLabel(proj) : '';
   const alarmLabel = proj.alarmEnabled ? '🔔 ' + (proj.alarmTime || '09:00') : '';
   const ddayLabel = proj.ddayEnabled ? '📌 D-Day' : '';
 
@@ -2741,23 +2905,23 @@ function buildProjectBlock(node, proj, isArchived) {
       e.stopPropagation();
       const act = btn.dataset.action;
       if (act === 'due') {
-        openDueDatePicker(proj, () => { syncAll(); openNodePanel(node.id); });
+        openDueDatePicker(proj, () => { syncAll(); refresh(); });
       } else if (act === 'rename') {
         const newTitle = prompt('프로젝트 이름:', proj.title);
-        if (newTitle && newTitle.trim()) { proj.title = newTitle.trim(); syncAll(); openNodePanel(node.id); }
+        if (newTitle && newTitle.trim()) { proj.title = newTitle.trim(); syncAll(); refresh(); }
       } else if (act === 'archive') {
         if (!confirmArchive(proj)) return;
         proj.archived = true; proj.archivedAt = _localToday();
-        syncAll(); openNodePanel(node.id); showToast('"' + proj.title + '"이 보관되었습니다');
+        syncAll(); refresh(); showToast('"' + proj.title + '"이 보관되었습니다');
       } else if (act === 'move') {
-        _openMoveProject(node, proj, block);
+        _openMoveProject(node, proj, block, refresh);
       } else if (act === 'restore') {
         restoreProject(proj);
-        syncAll(); openNodePanel(node.id); showToast('"' + proj.title + '"을 되돌렸습니다');
+        syncAll(); refresh(); showToast('"' + proj.title + '"을 되돌렸습니다');
       } else if (act === 'delete') {
         if (!confirm('"' + proj.title + '"을 삭제할까요?')) return;
         node.projects = node.projects.filter(p => p.id !== proj.id);
-        syncAll(); openNodePanel(node.id);
+        syncAll(); refresh();
       }
     });
   });
@@ -2804,7 +2968,7 @@ function buildProjectBlock(node, proj, isArchived) {
       todo.done = !todo.done;
       if (todo.done) (todo.plans || []).forEach(p => { p.done = true; });
       delete proj.manualStatus;   // 할 일을 건드렸으니 다시 할 일 기준으로 상태를 계산한다
-      syncAll(); openNodePanel(node.id);
+      syncAll(); refresh();
     });
     if (!isArchived) {
       todoEl.querySelectorAll('.item-action-btn').forEach(btn => {
@@ -2812,20 +2976,20 @@ function buildProjectBlock(node, proj, isArchived) {
           e.stopPropagation();
           const act = btn.dataset.todoAction;
           if (act === 'due') {
-            openDueDatePicker(todo, () => { syncAll(); openNodePanel(node.id); }, { hideAlarm: true, hideDday: true });
+            openDueDatePicker(todo, () => { syncAll(); refresh(); }, { hideAlarm: true, hideDday: true });
           } else if (act === 'rename') {
             const newText = prompt('할 일:', todo.text);
-            if (newText && newText.trim()) { todo.text = newText.trim(); syncAll(); openNodePanel(node.id); }
+            if (newText && newText.trim()) { todo.text = newText.trim(); syncAll(); refresh(); }
           } else if (act === 'delete') {
             if (!confirm('"' + todo.text + '"을 삭제할까요?')) return;
             proj.todos = proj.todos.filter(t => t.id !== todo.id);
             delete proj.manualStatus;   // 할 일 구성이 바뀌었으니 다시 할 일 기준으로 계산한다
-            syncAll(); openNodePanel(node.id);
+            syncAll(); refresh();
           }
         });
       });
     }
-    renderPlans(planWrap, node, proj, todo, isArchived);
+    renderPlans(planWrap, node, proj, todo, isArchived, refresh);
     body.appendChild(todoEl);
   });
 
@@ -2839,14 +3003,15 @@ function buildProjectBlock(node, proj, isArchived) {
       proj.todos = proj.todos || [];
       proj.todos.push({ id: 't_' + Date.now(), text: text.trim(), done: false, plans: [] });
       delete proj.manualStatus;   // 할 일 구성이 바뀌었으니 다시 할 일 기준으로 계산한다
-      syncAll(); openNodePanel(node.id);
+      syncAll(); refresh();
     });
     body.appendChild(addBtn);
   }
   return block;
 }
 
-function renderPlans(wrap, node, proj, todo, isArchived) {
+function renderPlans(wrap, node, proj, todo, isArchived, onChange) {
+  const refresh = onChange || (() => openNodePanel(node.id));
   wrap.innerHTML = '';
   (todo.plans || []).forEach(plan => {
     const planEl = document.createElement('div');
@@ -2875,7 +3040,7 @@ function renderPlans(wrap, node, proj, todo, isArchived) {
       e.stopPropagation();
       plan.done = !plan.done;
       delete proj.manualStatus;   // 계획을 건드렸으니 다시 할 일 기준으로 상태를 계산한다
-      syncAll(); openNodePanel(node.id);
+      syncAll(); refresh();
     });
     if (!isArchived) {
       planEl.querySelectorAll('.item-action-btn').forEach(btn => {
@@ -2884,11 +3049,11 @@ function renderPlans(wrap, node, proj, todo, isArchived) {
           const act = btn.dataset.planAction;
           if (act === 'rename') {
             const newText = prompt('계획:', plan.text);
-            if (newText && newText.trim()) { plan.text = newText.trim(); syncAll(); openNodePanel(node.id); }
+            if (newText && newText.trim()) { plan.text = newText.trim(); syncAll(); refresh(); }
           } else if (act === 'delete') {
             if (!confirm('"' + plan.text + '"을 삭제할까요?')) return;
             todo.plans = todo.plans.filter(p => p.id !== plan.id);
-            syncAll(); openNodePanel(node.id);
+            syncAll(); refresh();
           }
         });
       });
@@ -2904,7 +3069,7 @@ function renderPlans(wrap, node, proj, todo, isArchived) {
       if (!isArchived) {
         memoEl.querySelector('.item-action-btn').addEventListener('click', () => {
           plan.memos = plan.memos.filter(m => m.id !== memo.id);
-          syncAll(); openNodePanel(node.id);
+          syncAll(); refresh();
         });
       }
       memoWrap.appendChild(memoEl);
@@ -2920,7 +3085,7 @@ function renderPlans(wrap, node, proj, todo, isArchived) {
         if (!text || !text.trim()) return;
         plan.memos = plan.memos || [];
         plan.memos.push({ id: 'm_' + Date.now(), text: text.trim() });
-        syncAll(); openNodePanel(node.id);
+        syncAll(); refresh();
       });
       memoWrap.appendChild(addMemo);
     }
@@ -2936,7 +3101,7 @@ function renderPlans(wrap, node, proj, todo, isArchived) {
       if (!text || !text.trim()) return;
       todo.plans = todo.plans || [];
       todo.plans.push({ id: 'pl_' + Date.now(), text: text.trim(), done: false, memos: [] });
-      syncAll(); openNodePanel(node.id);
+      syncAll(); refresh();
     });
     wrap.appendChild(addBtn);
   }
@@ -4693,9 +4858,37 @@ function initAlarms() {
   setInterval(checkAlarms, 30000);
   checkAlarms();
 }
+
+/* 앱을 켜 둔 채 자정을 넘기면 주기가 어제에 머문다. 그 상태로 저장하면
+   어제 끝낸 일이 오늘 한 것으로 기록되고 오늘 몫이 숨겨진다.
+   날이 바뀌는 즉시 주기를 넘기고 화면을 다시 그린다 */
+let _lastSeenDay = null;
+function initDayWatch() {
+  checkDayRollover();                       // 오늘 날짜를 기억해 둔다
+  setInterval(checkDayRollover, 30000);     // 알림을 못 쓰는 환경에서도 돌아야 한다
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) checkDayRollover();   // 자고 일어난 기기는 바로 확인
+  });
+}
+function checkDayRollover() {
+  const today = _localToday();
+  if (_lastSeenDay === today) return false;
+  const first = _lastSeenDay === null;
+  _lastSeenDay = today;
+  if (first) return false;
+  autoAdvanceRepeatProjects();
+  saveData();
+  _renderAll();
+  // _renderAll 은 그래프를 다시 그리지 않는다. 그래프를 켜 둔 채 날이 바뀌면 어제 상태가 남는다
+  if (document.getElementById('graph-view').classList.contains('active')) {
+    rebuildVirtualNodes(); drawGraph();
+  }
+  return true;
+}
 /* 시각이 정확히 맞을 때만 울리면 그 1분에 앱이 닫혀 있으면 영구히 놓친다.
    그래서 "지난 알람"도 울리고, 울린 기록은 그날치만 state._alarms에 둔다 */
 function checkAlarms() {
+  checkDayRollover();   // 30초마다 도는 이 검사에 날짜 바뀜 확인을 얹는다
   if (!('Notification' in window) || Notification.permission !== 'granted') return;
   const now = new Date();
   const todayStr = _localToday();
@@ -5241,6 +5434,9 @@ async function _syncFromCloud(localAt) {
     const myMemos = state.memos || [];
     state = cloud;
     state.memos = _mergeMemos(myMemos);   // 받아적기 창에 방금 적은 메모를 지키려고
+    // 다른 기기가 자정 전에 저장했으면 주기가 어제에 머물러 있다. 그대로 두면
+    // 어제 끝낸 일이 오늘 한 것으로 기록되고 오늘 몫이 숨겨진다
+    autoAdvanceRepeatProjects();
     syncFields();
     activeFilters = new Set(Object.keys(FIELDS));
     _arrangeFieldNodes();
@@ -5280,6 +5476,7 @@ async function _initApp() {
   _arrangeFieldNodes();
   _renderAll();
   initAlarms();
+  initDayWatch();
   saveData();
   _updateSyncBadge();
 
